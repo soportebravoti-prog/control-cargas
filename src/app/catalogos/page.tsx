@@ -48,9 +48,19 @@ import BarraSesionModulo from '@/components/BarraSesionModulo';
 const TODOS_LOS_MODULOS: { id: ModuloApp; etiqueta: string }[] = [
   { id: 'patio', etiqueta: 'Patio' },
   { id: 'monitor', etiqueta: 'Monitor' },
+  { id: 'monitor_flota', etiqueta: 'Monitor Unidades / Choferes' },
   { id: 'flota', etiqueta: 'Control de Flota' },
   { id: 'chofer', etiqueta: 'Portal Chofer' },
   { id: 'catalogos', etiqueta: 'Catálogos (Admin)' },
+];
+
+const MODULOS_SISTEMAS: ModuloApp[] = [
+  'patio',
+  'monitor',
+  'monitor_flota',
+  'flota',
+  'chofer',
+  'catalogos',
 ];
 
 const ROLES_BASE: RolBaseUsuario[] = [
@@ -58,6 +68,7 @@ const ROLES_BASE: RolBaseUsuario[] = [
   'admin',
   'patio',
   'monitor',
+  'monitor_flota',
   'flota',
   'chofer',
 ];
@@ -82,6 +93,11 @@ type ChoferConCorreo = Chofer & {
   correo?: string;
 };
 
+type PerfilExt = PerfilUsuario & {
+  puedeDescargar?: boolean;
+  descargas?: ModuloApp[];
+};
+
 function CatalogosContenido() {
   const [pestana, setPestana] = useState<'catalogos' | 'usuarios' | 'pin' | 'bitacora'>(
     'catalogos'
@@ -89,7 +105,7 @@ function CatalogosContenido() {
 
   const [unidades, setUnidades] = useState<Unidad[]>([]);
   const [choferes, setChoferes] = useState<ChoferConCorreo[]>([]);
-  const [usuarios, setUsuarios] = useState<PerfilUsuario[]>([]);
+  const [usuarios, setUsuarios] = useState<PerfilExt[]>([]);
   const [reportesFlota, setReportesFlota] = useState<RegistroReporteFlota[]>([]);
 
   // Reporte CSV / Excel
@@ -132,6 +148,7 @@ function CatalogosContenido() {
   const [uUidAuth, setUUidAuth] = useState('');
   const [uRolBase, setURolBase] = useState<RolBaseUsuario>('patio');
   const [uModulos, setUModulos] = useState<ModuloApp[]>(['patio']);
+  const [uPuedeDescargar, setUPuedeDescargar] = useState<boolean>(false);
   const [uPin, setUPin] = useState('');
   const [uChoferId, setUChoferId] = useState('');
   const [guardandoUsuario, setGuardandoUsuario] = useState(false);
@@ -142,6 +159,7 @@ function CatalogosContenido() {
   const [editUsuarioId, setEditUsuarioId] = useState<string | null>(null);
   const [editUModulos, setEditUModulos] = useState<ModuloApp[]>([]);
   const [editURolBase, setEditURolBase] = useState<RolBaseUsuario>('patio');
+  const [editUPuedeDescargar, setEditUPuedeDescargar] = useState<boolean>(false);
   const [editUPin, setEditUPin] = useState('');
   const [editUChoferId, setEditUChoferId] = useState('');
 
@@ -173,20 +191,24 @@ function CatalogosContenido() {
 
     const unsubUsr = onSnapshot(query(collection(db, coleccionUsuarios())), (snap) => {
       const list = snap.docs.map((d) => {
-        const data = d.data() as Partial<PerfilUsuario>;
+        const data = d.data() as Partial<PerfilExt>;
+        const descargasArr = Array.isArray(data.descargas) ? data.descargas : [];
         return {
           uid: data.uid || d.id,
           nombre: data.nombre || data.correo || d.id,
           correo: data.correo || '',
           rolBase: data.rolBase || 'patio',
           modulos: Array.isArray(data.modulos) ? data.modulos : [],
+          puedeDescargar:
+            data.puedeDescargar === true || descargasArr.includes('monitor_flota'),
+          descargas: descargasArr,
           pin: data.pin || '',
           activo: data.activo !== false,
           choferId: data.choferId || null,
           unidadId: data.unidadId || null,
           creadoEn: data.creadoEn,
           actualizadoEn: data.actualizadoEn,
-        } as PerfilUsuario;
+        } as PerfilExt;
       });
       list.sort((a, b) => (a.nombre || '').localeCompare(b.nombre || ''));
       setUsuarios(list);
@@ -472,9 +494,8 @@ function CatalogosContenido() {
     setGuardandoUsuario(true);
     try {
       const modulosFinales: ModuloApp[] =
-        uRolBase === 'sistemas'
-          ? ['patio', 'monitor', 'flota', 'chofer', 'catalogos']
-          : uModulos;
+        uRolBase === 'sistemas' ? MODULOS_SISTEMAS : uModulos;
+      const descargasFinales: ModuloApp[] = uPuedeDescargar ? ['monitor_flota'] : [];
 
       const resp = await fetch('/api/usuarios', {
         method: 'POST',
@@ -486,6 +507,8 @@ function CatalogosContenido() {
           usarDev: esLocal,
           rolBase: uRolBase,
           modulos: modulosFinales,
+          puedeDescargar: uPuedeDescargar,
+          descargas: descargasFinales,
           pin: uPin.trim(),
           choferId: uChoferId || null,
           uidManual: uUidAuth.trim(),
@@ -493,10 +516,10 @@ function CatalogosContenido() {
       });
 
       const textoResp = await resp.text();
-      let data: { error?: string; correo?: string } = {};
+      let data: { uid?: string; error?: string; correo?: string } = {};
       if (textoResp) {
         try {
-          data = JSON.parse(textoResp) as { error?: string; correo?: string };
+          data = JSON.parse(textoResp) as { uid?: string; error?: string; correo?: string };
         } catch {
           throw new Error(
             `Respuesta no JSON del servidor (HTTP ${resp.status}): ${textoResp.slice(0, 120)}`
@@ -510,10 +533,24 @@ function CatalogosContenido() {
         );
       }
 
+      const uidDestino = data.uid || uUidAuth.trim();
+      if (uidDestino) {
+        await setDoc(
+          doc(db, coleccionUsuarios(), uidDestino),
+          {
+            puedeDescargar: uPuedeDescargar,
+            descargas: descargasFinales,
+            actualizadoEn: new Date().toISOString(),
+          },
+          { merge: true }
+        );
+      }
+
       setUNombre('');
       setUCorreo('');
       setUPassword('');
       setUUidAuth('');
+      setUPuedeDescargar(false);
       setUPin('');
       setUChoferId('');
       mostrarAvisoUsuario(
@@ -530,23 +567,28 @@ function CatalogosContenido() {
     }
   };
 
-  const empezarEditarUsuario = (usr: PerfilUsuario) => {
+  const empezarEditarUsuario = (usr: PerfilExt) => {
     setEditUsuarioId(usr.uid);
     setEditURolBase(usr.rolBase);
     setEditUModulos(usr.modulos || []);
+    setEditUPuedeDescargar(
+      usr.puedeDescargar === true ||
+        (Array.isArray(usr.descargas) && usr.descargas.includes('monitor_flota'))
+    );
     setEditUPin(usr.pin || '');
     setEditUChoferId(usr.choferId || '');
   };
 
-  const guardarEdicionUsuario = async (usr: PerfilUsuario) => {
+  const guardarEdicionUsuario = async (usr: PerfilExt) => {
     const modulosFinales: ModuloApp[] =
-      editURolBase === 'sistemas'
-        ? ['patio', 'monitor', 'flota', 'chofer', 'catalogos']
-        : editUModulos;
+      editURolBase === 'sistemas' ? MODULOS_SISTEMAS : editUModulos;
+    const descargasFinales: ModuloApp[] = editUPuedeDescargar ? ['monitor_flota'] : [];
 
     await updateDoc(doc(db, coleccionUsuarios(), usr.uid), {
       rolBase: editURolBase,
       modulos: modulosFinales,
+      puedeDescargar: editUPuedeDescargar,
+      descargas: descargasFinales,
       pin: editUPin.trim(),
       choferId: editUChoferId || null,
       actualizadoEn: new Date().toISOString(),
@@ -554,7 +596,7 @@ function CatalogosContenido() {
     setEditUsuarioId(null);
   };
 
-  const toggleActivoUsuario = async (usr: PerfilUsuario) => {
+  const toggleActivoUsuario = async (usr: PerfilExt) => {
     await updateDoc(doc(db, coleccionUsuarios(), usr.uid), {
       activo: !usr.activo,
       actualizadoEn: new Date().toISOString(),
@@ -1149,7 +1191,7 @@ function CatalogosContenido() {
 
               <p className="text-xs text-slate-500">
                 Crea la cuenta con correo y contraseña en Firebase Authentication y registra aquí
-                sus módulos (ej. Monitor + Chofer).
+                sus módulos (ej. Monitor Unidades / Choferes).
               </p>
 
               {avisoUsuario && (
@@ -1217,7 +1259,10 @@ function CatalogosContenido() {
                       const rol = e.target.value as RolBaseUsuario;
                       setURolBase(rol);
                       if (rol === 'sistemas') {
-                        setUModulos(['patio', 'monitor', 'flota', 'chofer', 'catalogos']);
+                        setUModulos(MODULOS_SISTEMAS);
+                        setUPuedeDescargar(true);
+                      } else if (rol === 'monitor_flota') {
+                        setUModulos(['monitor_flota']);
                       }
                     }}
                     className="w-full rounded-xl border border-slate-300 p-2.5 text-sm bg-white outline-none focus:border-sky-500"
@@ -1305,6 +1350,16 @@ function CatalogosContenido() {
                 </div>
               </div>
 
+              <label className="flex items-center gap-2.5 p-3 rounded-xl border border-emerald-200 bg-emerald-50/70 text-xs font-bold text-emerald-950 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={uPuedeDescargar}
+                  onChange={(e) => setUPuedeDescargar(e.target.checked)}
+                  className="rounded"
+                />
+                <span>Permitir descargar registros (CSV en Monitor Unidades / Choferes)</span>
+              </label>
+
               <button
                 type="submit"
                 disabled={guardandoUsuario}
@@ -1329,6 +1384,11 @@ function CatalogosContenido() {
                   {usuarios.map((usr) => {
                     const editando = editUsuarioId === usr.uid;
                     const nombreChoferVinculado = obtenerNombreChofer(usr.choferId);
+                    const tieneDescarga =
+                      usr.rolBase === 'sistemas' ||
+                      usr.rolBase === 'admin' ||
+                      usr.puedeDescargar === true ||
+                      (Array.isArray(usr.descargas) && usr.descargas.includes('monitor_flota'));
 
                     return (
                       <div
@@ -1357,6 +1417,11 @@ function CatalogosContenido() {
                               >
                                 {usr.activo ? 'Activo' : 'Inactivo'}
                               </span>
+                              {tieneDescarga && (
+                                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                  Descarga habilitada
+                                </span>
+                              )}
                             </div>
                             <p className="text-xs text-slate-500 mt-0.5">{usr.correo}</p>
                             <p className="text-xs text-slate-600 mt-1">
@@ -1473,6 +1538,15 @@ function CatalogosContenido() {
                                 );
                               })}
                             </div>
+
+                            <label className="inline-flex items-center gap-2 bg-white border border-emerald-300 px-3 py-1.5 rounded-lg text-xs font-bold text-emerald-900 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={editUPuedeDescargar}
+                                onChange={(e) => setEditUPuedeDescargar(e.target.checked)}
+                              />
+                              <span>Permitir descargar registros (CSV)</span>
+                            </label>
 
                             <div className="flex justify-end gap-2">
                               <button
