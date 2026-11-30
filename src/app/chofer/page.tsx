@@ -568,34 +568,60 @@ function ContenidoChofer() {
   }, [restringirAUnChofer, choferVinculadoSesion, choferId]);
 
   useEffect(() => {
+    if (restringirAUnChofer) {
+      setCambiandoUnidad(false);
+      setEscanerAbierto(false);
+      if (!choferId || choferes.length === 0 || unidades.length === 0) return;
+      const res = resolverUnidadParaChofer(choferId, choferes, unidades, cargas);
+      if (res) {
+        if (unidadId !== res.unidad.id) {
+          setUnidadId(res.unidad.id);
+          window.localStorage.setItem(CLAVE_UNIDAD_STORAGE, res.unidad.id);
+        }
+        setOrigenAsignacion(res.origen);
+      } else {
+        setUnidadId('');
+        setOrigenAsignacion(null);
+      }
+      return;
+    }
+
     if (unidadQueryParam) {
       seleccionManualUnidadRef.current = true;
       setUnidadId(unidadQueryParam);
       setOrigenAsignacion('QR');
       window.localStorage.setItem(CLAVE_UNIDAD_STORAGE, unidadQueryParam);
-    } else if (!restringirAUnChofer) {
+    } else {
       const unidadGuardada = window.localStorage.getItem(CLAVE_UNIDAD_STORAGE);
       if (unidadGuardada && !unidadId) {
         setUnidadId(unidadGuardada);
       }
     }
-  }, [unidadQueryParam, restringirAUnChofer, unidadId]);
+  }, [
+    restringirAUnChofer,
+    choferId,
+    choferes,
+    unidades,
+    cargas,
+    unidadId,
+    unidadQueryParam,
+    resolverUnidadParaChofer,
+  ]);
 
   useEffect(() => {
+    if (restringirAUnChofer) return;
     if (choferes.length === 0 || unidades.length === 0) return;
 
     if (unidadQueryParam) {
-      if (!restringirAUnChofer) {
-        const chDetectado = resolverChoferParaUnidad(
-          unidadQueryParam,
-          choferes,
-          unidades,
-          cargas
-        );
-        if (chDetectado && chDetectado.id !== choferId) {
-          setChoferId(chDetectado.id);
-          window.localStorage.setItem(CLAVE_CHOFER_STORAGE, chDetectado.id);
-        }
+      const chDetectado = resolverChoferParaUnidad(
+        unidadQueryParam,
+        choferes,
+        unidades,
+        cargas
+      );
+      if (chDetectado && chDetectado.id !== choferId) {
+        setChoferId(chDetectado.id);
+        window.localStorage.setItem(CLAVE_CHOFER_STORAGE, chDetectado.id);
       }
       return;
     }
@@ -611,7 +637,7 @@ function ContenidoChofer() {
           window.localStorage.setItem(CLAVE_UNIDAD_STORAGE, res.unidad.id);
         }
       }
-    } else if (!restringirAUnChofer && unidadId && !choferId) {
+    } else if (unidadId && !choferId) {
       const chDetectado = resolverChoferParaUnidad(unidadId, choferes, unidades, cargas);
       if (chDetectado) {
         setChoferId(chDetectado.id);
@@ -619,21 +645,19 @@ function ContenidoChofer() {
       }
     }
   }, [
+    restringirAUnChofer,
     choferes,
     unidades,
     cargas,
     unidadQueryParam,
     choferId,
     unidadId,
-    restringirAUnChofer,
     resolverChoferParaUnidad,
     resolverUnidadParaChofer,
   ]);
 
   const handleSeleccionarChofer = (nuevoChoferId: string) => {
-    if (restringirAUnChofer && choferVinculadoSesion && nuevoChoferId !== choferVinculadoSesion.id) {
-      return;
-    }
+    if (restringirAUnChofer) return;
 
     setChoferId(nuevoChoferId);
     aplicoPredeterminadoChoferRef.current = nuevoChoferId;
@@ -665,6 +689,8 @@ function ContenidoChofer() {
 
   const handleSeleccionarUnidad = useCallback(
     (nuevaUnidadId: string, origen: 'QR' | 'MANUAL' = 'MANUAL') => {
+      if (restringirAUnChofer) return;
+
       seleccionManualUnidadRef.current = Boolean(nuevaUnidadId);
       setUnidadId(nuevaUnidadId);
       setOrigenAsignacion(nuevaUnidadId ? origen : null);
@@ -679,21 +705,19 @@ function ContenidoChofer() {
 
       window.localStorage.setItem(CLAVE_UNIDAD_STORAGE, nuevaUnidadId);
 
-      if (!restringirAUnChofer) {
-        const chDetectado = resolverChoferParaUnidad(
-          nuevaUnidadId,
-          choferes,
-          unidades,
-          cargas
-        );
-        if (chDetectado) {
-          setChoferId(chDetectado.id);
-          aplicoPredeterminadoChoferRef.current = chDetectado.id;
-          window.localStorage.setItem(CLAVE_CHOFER_STORAGE, chDetectado.id);
-        }
+      const chDetectado = resolverChoferParaUnidad(
+        nuevaUnidadId,
+        choferes,
+        unidades,
+        cargas
+      );
+      if (chDetectado) {
+        setChoferId(chDetectado.id);
+        aplicoPredeterminadoChoferRef.current = chDetectado.id;
+        window.localStorage.setItem(CLAVE_CHOFER_STORAGE, chDetectado.id);
       }
     },
-    [choferes, unidades, cargas, restringirAUnChofer, resolverChoferParaUnidad]
+    [restringirAUnChofer, choferes, unidades, cargas, resolverChoferParaUnidad]
   );
 
   const choferActual = useMemo(
@@ -726,7 +750,7 @@ function ContenidoChofer() {
   }, [revisionUnidadActual, kmInicialHoy]);
 
   useEffect(() => {
-    if (!escanerAbierto) return;
+    if (!escanerAbierto || restringirAUnChofer) return;
     let cancelado = false;
     setErrorEscaner(null);
 
@@ -778,9 +802,10 @@ function ContenidoChofer() {
       controlsRef.current?.stop();
       controlsRef.current = null;
     };
-  }, [escanerAbierto, unidades, handleSeleccionarUnidad, mostrarAviso]);
+  }, [escanerAbierto, restringirAUnChofer, unidades, handleSeleccionarUnidad, mostrarAviso]);
 
   const handleLeerQrDesdeFoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (restringirAUnChofer) return;
     const file = e.target.files?.[0];
     if (!file) return;
     const urlTemporal = URL.createObjectURL(file);
@@ -832,11 +857,19 @@ function ContenidoChofer() {
 
   const registrarRevisionObligatoriaSiFalta = async (): Promise<boolean> => {
     if (!choferActual) {
-      mostrarError('Selecciona primero tu nombre de chofer arriba.');
+      mostrarError(
+        restringirAUnChofer
+          ? 'Tu usuario aún no tiene un chofer vinculado.'
+          : 'Selecciona primero tu nombre de chofer arriba.'
+      );
       return false;
     }
     if (!unidadActual) {
-      mostrarError('Escanea o selecciona la unidad arriba.');
+      mostrarError(
+        restringirAUnChofer
+          ? 'No tienes una unidad asignada actualmente.'
+          : 'Escanea o selecciona la unidad arriba.'
+      );
       return false;
     }
     if (salidaEnviadaHoy) return true;
@@ -1010,11 +1043,11 @@ function ContenidoChofer() {
     e.preventDefault();
     if (ocupado) return;
     if (!choferActual) {
-      mostrarError('Selecciona primero tu nombre de chofer arriba.');
+      mostrarError('No se encontró tu perfil de chofer.');
       return;
     }
     if (!unidadActual) {
-      mostrarError('Escanea o selecciona la unidad arriba.');
+      mostrarError('No tienes una unidad asignada.');
       return;
     }
     const litrosNum = Number(litros);
@@ -1075,11 +1108,11 @@ function ContenidoChofer() {
     e.preventDefault();
     if (ocupado) return;
     if (!choferActual) {
-      mostrarError('Selecciona primero tu nombre de chofer arriba.');
+      mostrarError('No se encontró tu perfil de chofer.');
       return;
     }
     if (!unidadActual) {
-      mostrarError('Escanea o selecciona la unidad que estás entregando.');
+      mostrarError('No tienes una unidad asignada para entregar.');
       return;
     }
     if (tieneGolpeODano && !descripcionDano.trim()) {
@@ -1315,6 +1348,7 @@ function ContenidoChofer() {
       : null;
 
   const detalleModeloActual = unidadActual ? obtenerDetalleModeloUnidad(unidadActual) : '';
+  const nombreChoferFijo = choferActual?.nombre || perfilActual?.nombre || 'Chofer';
 
   return (
     <div
@@ -1360,13 +1394,13 @@ function ContenidoChofer() {
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <label
-                htmlFor="selector-chofer"
+                htmlFor={restringirAUnChofer ? undefined : 'selector-chofer'}
                 className="text-xs font-bold uppercase tracking-wide flex items-center gap-1.5 text-amber-500"
               >
                 <UserCheck className="w-4 h-4" />
                 Chofer
               </label>
-              {choferActual && (
+              {(choferActual || restringirAUnChofer) && (
                 <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
                   {restringirAUnChofer ? 'Tu perfil' : 'Identificado'}
                 </span>
@@ -1396,24 +1430,31 @@ function ContenidoChofer() {
                 </div>
               )}
 
-              <select
-                id="selector-chofer"
-                value={choferId}
-                disabled={restringirAUnChofer}
-                onChange={(e) => handleSeleccionarChofer(e.target.value)}
-                className={`${claseCampo} ${
-                  restringirAUnChofer ? 'opacity-90 cursor-not-allowed' : ''
-                }`}
-              >
-                {!restringirAUnChofer && (
+              {restringirAUnChofer ? (
+                <div
+                  className={`w-full rounded-xl border px-3.5 py-2.5 text-sm font-bold ${
+                    esOscuro
+                      ? 'bg-slate-950/90 border-slate-800 text-white'
+                      : 'bg-slate-50 border-slate-200 text-slate-900'
+                  }`}
+                >
+                  {nombreChoferFijo}
+                </div>
+              ) : (
+                <select
+                  id="selector-chofer"
+                  value={choferId}
+                  onChange={(e) => handleSeleccionarChofer(e.target.value)}
+                  className={claseCampo}
+                >
                   <option value="">-- Selecciona tu nombre --</option>
-                )}
-                {choferesDisponibles.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.nombre}
-                  </option>
-                ))}
-              </select>
+                  {choferesDisponibles.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.nombre}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
 
             {restringirAUnChofer && !choferVinculadoSesion && (
@@ -1431,7 +1472,7 @@ function ContenidoChofer() {
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-bold uppercase tracking-wide flex items-center gap-1.5 text-sky-400">
                 <Truck className="w-4 h-4" />
-                Unidad en operación
+                {restringirAUnChofer ? 'Tu vehículo asignado' : 'Unidad en operación'}
               </span>
 
               <div className="flex items-center gap-2">
@@ -1450,23 +1491,54 @@ function ContenidoChofer() {
                       : origenAsignacion === 'PATIO'
                       ? 'Asignada por Patio'
                       : origenAsignacion === 'BASE'
-                      ? 'Predeterminada'
+                      ? 'Asignada'
                       : 'Seleccionada'}
                   </span>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => setEscanerAbierto(true)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white shadow-sm transition"
-                >
-                  <QrCode className="w-3.5 h-3.5" />
-                  <span>Escanear QR</span>
-                </button>
+                {!restringirAUnChofer && (
+                  <button
+                    type="button"
+                    onClick={() => setEscanerAbierto(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white shadow-sm transition"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span>Escanear QR</span>
+                  </button>
+                )}
               </div>
             </div>
 
-            {unidadActual && !cambiandoUnidad ? (
+            {restringirAUnChofer ? (
+              unidadActual ? (
+                <div
+                  className={`rounded-xl border px-3.5 py-2.5 ${
+                    esOscuro
+                      ? 'bg-slate-950/80 border-slate-800'
+                      : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <p className="font-extrabold text-sm">
+                    {unidadActual.nombre}
+                    {detalleModeloActual ? ` — ${detalleModeloActual}` : ''}
+                  </p>
+                  <p className={`text-xs ${esOscuro ? 'text-slate-400' : 'text-slate-500'}`}>
+                    {unidadActual.placas || 'Sin placas'}
+                    {detalleModeloActual ? ` • ${detalleModeloActual}` : ''}
+                  </p>
+                </div>
+              ) : (
+                <div
+                  className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+                    esOscuro
+                      ? 'bg-slate-950/60 border-slate-800 text-slate-400'
+                      : 'bg-slate-50 border-slate-200 text-slate-600'
+                  }`}
+                >
+                  Aún no tienes un vehículo vinculado en tu perfil de chofer.
+                </div>
+              )
+            ) : unidadActual && !cambiandoUnidad ? (
               <div
                 className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3 ${
                   esOscuro
@@ -1579,7 +1651,9 @@ function ContenidoChofer() {
           <section className="space-y-4">
             {!choferActual && !unidadActual ? (
               <div className={`border rounded-2xl p-8 text-center text-sm ${claseTarjeta}`}>
-                Escanea el QR de tu unidad o selecciona tu nombre arriba para revisar salida e iniciar ruta.
+                {restringirAUnChofer
+                  ? 'No se encontró un chofer o vehículo vinculado a tu cuenta.'
+                  : 'Escanea el QR de tu unidad o selecciona tu nombre arriba para revisar salida e iniciar ruta.'}
               </div>
             ) : cargasActivasVisibles.length === 0 ? (
               <div className={`border rounded-2xl p-4 sm:p-5 space-y-4 ${claseTarjeta}`}>
@@ -2026,7 +2100,7 @@ function ContenidoChofer() {
         )}
       </main>
 
-      {escanerAbierto && (
+      {escanerAbierto && !restringirAUnChofer && (
         <div
           onClick={() => setEscanerAbierto(false)}
           className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4"

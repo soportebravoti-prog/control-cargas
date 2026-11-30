@@ -78,13 +78,17 @@ interface RegistroReporteFlota {
   horaTexto?: string;
 }
 
+type ChoferConCorreo = Chofer & {
+  correo?: string;
+};
+
 function CatalogosContenido() {
   const [pestana, setPestana] = useState<'catalogos' | 'usuarios' | 'pin' | 'bitacora'>(
     'catalogos'
   );
 
   const [unidades, setUnidades] = useState<Unidad[]>([]);
-  const [choferes, setChoferes] = useState<Chofer[]>([]);
+  const [choferes, setChoferes] = useState<ChoferConCorreo[]>([]);
   const [usuarios, setUsuarios] = useState<PerfilUsuario[]>([]);
   const [reportesFlota, setReportesFlota] = useState<RegistroReporteFlota[]>([]);
 
@@ -106,13 +110,20 @@ function CatalogosContenido() {
   const [editPlacasUnidad, setEditPlacasUnidad] = useState('');
   const [editChoferDefaultId, setEditChoferDefaultId] = useState('');
 
-  // Crear nuevo chofer
+  // Crear nuevo chofer + acceso
   const [nombreChofer, setNombreChofer] = useState('');
+  const [correoChofer, setCorreoChofer] = useState('');
+  const [passwordChofer, setPasswordChofer] = useState('');
   const [guardandoChofer, setGuardandoChofer] = useState(false);
+  const [avisoChofer, setAvisoChofer] = useState<{ tipo: 'ok' | 'err'; texto: string } | null>(
+    null
+  );
 
-  // Editar chofer existente
+  // Editar chofer existente + acceso
   const [editChoferId, setEditChoferId] = useState<string | null>(null);
   const [editNombreChofer, setEditNombreChofer] = useState('');
+  const [editCorreoChofer, setEditCorreoChofer] = useState('');
+  const [editPasswordChofer, setEditPasswordChofer] = useState('');
 
   // --- Usuarios y Permisos ---
   const [uNombre, setUNombre] = useState('');
@@ -151,7 +162,7 @@ function CatalogosContenido() {
     });
 
     const unsubCh = onSnapshot(query(collection(db, coleccion('choferes'))), (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Chofer));
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as ChoferConCorreo));
       list.sort((a, b) => a.nombre.localeCompare(b.nombre));
       setChoferes(list);
     });
@@ -202,6 +213,39 @@ function CatalogosContenido() {
       unsubSeg();
     };
   }, []);
+
+  const mostrarAvisoChofer = (tipo: 'ok' | 'err', texto: string) => {
+    setAvisoChofer({ tipo, texto });
+    window.setTimeout(() => {
+      setAvisoChofer((prev) => (prev?.texto === texto ? null : prev));
+    }, 5000);
+  };
+
+  const sincronizarAccesoChofer = async (params: {
+    choferId: string;
+    nombre: string;
+    correo: string;
+    password?: string;
+  }) => {
+    const resp = await fetch('/api/usuarios/chofer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        choferId: params.choferId,
+        nombre: params.nombre,
+        correo: params.correo.trim().toLowerCase(),
+        password: params.password ? params.password : undefined,
+        usarDev: esLocal,
+        rolBase: 'chofer',
+        modulos: ['chofer'],
+      }),
+    });
+
+    const data = await resp.json();
+    if (!resp.ok) {
+      throw new Error(data.error || 'No se pudo configurar el acceso del chofer.');
+    }
+  };
 
   const handleDescargar = async () => {
     if (!fechaDescarga || descargando) return;
@@ -264,39 +308,114 @@ function CatalogosContenido() {
   const crearChofer = async (e: React.FormEvent) => {
     e.preventDefault();
     const limpio = nombreChofer.trim();
-    if (!limpio) return;
+    const correoLimpio = correoChofer.trim().toLowerCase();
+    const passLimpia = passwordChofer;
+    if (!limpio || guardandoChofer) return;
+
+    if (correoLimpio && passLimpia.length < 6) {
+      mostrarAvisoChofer(
+        'err',
+        'Si ingresas correo de acceso, la contraseña debe tener al menos 6 caracteres.'
+      );
+      return;
+    }
 
     setGuardandoChofer(true);
-    await addDoc(collection(db, coleccion('choferes')), {
-      nombre: limpio,
-      activo: true,
-    });
-    setNombreChofer('');
-    setGuardandoChofer(false);
+    try {
+      const nuevoDoc = await addDoc(collection(db, coleccion('choferes')), {
+        nombre: limpio,
+        ...(correoLimpio ? { correo: correoLimpio } : {}),
+        activo: true,
+      });
+
+      if (correoLimpio) {
+        await sincronizarAccesoChofer({
+          choferId: nuevoDoc.id,
+          nombre: limpio,
+          correo: correoLimpio,
+          password: passLimpia,
+        });
+      }
+
+      setNombreChofer('');
+      setCorreoChofer('');
+      setPasswordChofer('');
+      mostrarAvisoChofer(
+        'ok',
+        correoLimpio
+          ? `Chofer "${limpio}" guardado y acceso vinculado (${correoLimpio}).`
+          : `Chofer "${limpio}" guardado.`
+      );
+    } catch (err) {
+      mostrarAvisoChofer(
+        'err',
+        err instanceof Error ? err.message : 'Error al guardar el chofer.'
+      );
+    } finally {
+      setGuardandoChofer(false);
+    }
   };
 
-  const empezarEditarChofer = (c: Chofer) => {
+  const empezarEditarChofer = (c: ChoferConCorreo) => {
     setEditChoferId(c.id);
     setEditNombreChofer(c.nombre);
+    const perfilVinculado = usuarios.find((u) => u.choferId === c.id);
+    setEditCorreoChofer(c.correo || perfilVinculado?.correo || '');
+    setEditPasswordChofer('');
   };
 
   const guardarEdicionChofer = async (choferId: string) => {
     const limpio = editNombreChofer.trim();
+    const correoLimpio = editCorreoChofer.trim().toLowerCase();
+    const passLimpia = editPasswordChofer;
     if (!limpio) return;
 
-    await updateDoc(doc(db, coleccion('choferes'), choferId), {
-      nombre: limpio,
-    });
-    setEditChoferId(null);
+    if (passLimpia && passLimpia.length < 6) {
+      mostrarAvisoChofer('err', 'La nueva contraseña debe tener al menos 6 caracteres.');
+      return;
+    }
+
+    setGuardandoChofer(true);
+    try {
+      await updateDoc(doc(db, coleccion('choferes'), choferId), {
+        nombre: limpio,
+        ...(correoLimpio ? { correo: correoLimpio } : {}),
+      });
+
+      if (correoLimpio) {
+        await sincronizarAccesoChofer({
+          choferId,
+          nombre: limpio,
+          correo: correoLimpio,
+          password: passLimpia || undefined,
+        });
+      }
+
+      setEditChoferId(null);
+      setEditPasswordChofer('');
+      mostrarAvisoChofer(
+        'ok',
+        correoLimpio
+          ? `Chofer "${limpio}" actualizado y vinculado a ${correoLimpio}.`
+          : `Chofer "${limpio}" actualizado.`
+      );
+    } catch (err) {
+      mostrarAvisoChofer(
+        'err',
+        err instanceof Error ? err.message : 'Error al actualizar el chofer.'
+      );
+    } finally {
+      setGuardandoChofer(false);
+    }
   };
 
-  const toggleActivoChofer = async (c: Chofer) => {
+  const toggleActivoChofer = async (c: ChoferConCorreo) => {
     await updateDoc(doc(db, coleccion('choferes'), c.id), {
       activo: !c.activo,
     });
   };
 
-  const eliminarChofer = async (c: Chofer) => {
+  const eliminarChofer = async (c: ChoferConCorreo) => {
     const ok = window.confirm(`¿Eliminar definitivamente al chofer "${c.nombre}"?`);
     if (!ok) return;
     await deleteDoc(doc(db, coleccion('choferes'), c.id));
@@ -745,7 +864,7 @@ function CatalogosContenido() {
               </div>
             </section>
 
-            {/* Columna derecha: CRUD Choferes */}
+            {/* Columna derecha: CRUD Choferes + Acceso */}
             <section className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
@@ -756,6 +875,18 @@ function CatalogosContenido() {
                   {choferesActivos.length} activos
                 </span>
               </div>
+
+              {avisoChofer && (
+                <div
+                  className={`rounded-xl px-3.5 py-2.5 text-xs font-bold border ${
+                    avisoChofer.tipo === 'ok'
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-rose-50 text-rose-800 border-rose-200'
+                  }`}
+                >
+                  {avisoChofer.texto}
+                </div>
+              )}
 
               <form
                 onSubmit={crearChofer}
@@ -773,6 +904,33 @@ function CatalogosContenido() {
                     onChange={(e) => setNombreChofer(e.target.value)}
                     className="w-full rounded-xl border border-slate-300 p-2.5 text-sm bg-white focus:ring-2 focus:ring-emerald-500 outline-none"
                   />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Correo de acceso
+                    </label>
+                    <input
+                      type="email"
+                      placeholder="chofer@empresa.com"
+                      value={correoChofer}
+                      onChange={(e) => setCorreoChofer(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 p-2.5 text-sm bg-white focus:ring-2 focus:ring-emerald-500 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Contraseña (mín. 6)
+                    </label>
+                    <input
+                      type="password"
+                      placeholder="••••••••"
+                      value={passwordChofer}
+                      onChange={(e) => setPasswordChofer(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 p-2.5 text-sm bg-white focus:ring-2 focus:ring-emerald-500 outline-none"
+                    />
+                  </div>
                 </div>
 
                 <button
@@ -793,6 +951,8 @@ function CatalogosContenido() {
                 ) : (
                   choferes.map((c) => {
                     const editando = editChoferId === c.id;
+                    const perfilVinculado = usuarios.find((u) => u.choferId === c.id);
+                    const correoMostrado = c.correo || perfilVinculado?.correo || '';
 
                     return (
                       <div
@@ -804,56 +964,77 @@ function CatalogosContenido() {
                         }`}
                       >
                         {editando ? (
-                          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                          <div className="space-y-2.5">
                             <input
                               type="text"
                               value={editNombreChofer}
                               onChange={(e) => setEditNombreChofer(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  guardarEdicionChofer(c.id);
-                                }
-                              }}
-                              className="flex-1 rounded-lg border border-emerald-400 px-3 py-1.5 text-sm outline-none"
+                              placeholder="Nombre del chofer"
+                              className="w-full rounded-lg border border-emerald-400 px-3 py-1.5 text-sm outline-none"
                             />
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <input
+                                type="email"
+                                value={editCorreoChofer}
+                                onChange={(e) => setEditCorreoChofer(e.target.value)}
+                                placeholder="Correo de acceso"
+                                className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm outline-none"
+                              />
+                              <input
+                                type="password"
+                                value={editPasswordChofer}
+                                onChange={(e) => setEditPasswordChofer(e.target.value)}
+                                placeholder="Nueva contraseña (opcional)"
+                                className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm outline-none"
+                              />
+                            </div>
                             <div className="flex justify-end gap-1.5">
                               <button
                                 type="button"
-                                onClick={() => setEditChoferId(null)}
+                                onClick={() => {
+                                  setEditChoferId(null);
+                                  setEditPasswordChofer('');
+                                }}
                                 className="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 inline-flex items-center gap-1"
                               >
                                 <X className="w-3.5 h-3.5" /> Cancelar
                               </button>
                               <button
                                 type="button"
+                                disabled={guardandoChofer}
                                 onClick={() => guardarEdicionChofer(c.id)}
-                                className="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white inline-flex items-center gap-1"
+                                className="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white inline-flex items-center gap-1"
                               >
-                                <Check className="w-3.5 h-3.5" /> Guardar
+                                <Check className="w-3.5 h-3.5" />
+                                {guardandoChofer ? 'Guardando...' : 'Guardar'}
                               </button>
                             </div>
                           </div>
                         ) : (
                           <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="font-bold text-sm text-slate-900">{c.nombre}</span>
-                              <span
-                                className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
-                                  c.activo
-                                    ? 'bg-emerald-100 text-emerald-800'
-                                    : 'bg-slate-200 text-slate-600'
-                                }`}
-                              >
-                                {c.activo ? 'Activo' : 'Inactivo'}
-                              </span>
+                            <div className="space-y-0.5">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-bold text-sm text-slate-900">{c.nombre}</span>
+                                <span
+                                  className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                                    c.activo
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-slate-200 text-slate-600'
+                                  }`}
+                                >
+                                  {c.activo ? 'Activo' : 'Inactivo'}
+                                </span>
+                              </div>
+                              {correoMostrado && (
+                                <p className="text-xs text-slate-500">{correoMostrado}</p>
+                              )}
                             </div>
 
                             <div className="flex items-center gap-1 shrink-0">
                               <button
                                 type="button"
                                 onClick={() => empezarEditarChofer(c)}
-                                title="Editar chofer"
+                                title="Editar chofer y acceso"
                                 className="p-2 rounded-lg text-slate-600 hover:bg-slate-100 transition"
                               >
                                 <Pencil className="w-4 h-4" />
