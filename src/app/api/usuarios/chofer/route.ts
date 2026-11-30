@@ -5,6 +5,8 @@ import { getFirestore } from 'firebase-admin/firestore';
 import fs from 'node:fs';
 import path from 'node:path';
 
+export const runtime = 'nodejs';
+
 function parsearServiceAccount(rawJson: string): ServiceAccount {
   try {
     return JSON.parse(rawJson) as ServiceAccount;
