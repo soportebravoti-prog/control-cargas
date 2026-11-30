@@ -44,13 +44,20 @@ export function coleccionUsuarios(): string {
   return coleccion('usuarios');
 }
 
-export type ModuloApp = 'patio' | 'monitor' | 'flota' | 'chofer' | 'catalogos';
+export type ModuloApp =
+  | 'patio'
+  | 'monitor'
+  | 'monitor_flota'
+  | 'flota'
+  | 'chofer'
+  | 'catalogos';
 
 export type RolBaseUsuario =
   | 'sistemas'
   | 'admin'
   | 'patio'
   | 'monitor'
+  | 'monitor_flota'
   | 'flota'
   | 'chofer';
 
@@ -60,6 +67,8 @@ export interface PerfilUsuario {
   correo: string;
   rolBase: RolBaseUsuario;
   modulos: ModuloApp[];
+  puedeDescargar?: boolean;
+  descargas?: ModuloApp[];
   pin?: string;
   activo: boolean;
   choferId?: string | null;

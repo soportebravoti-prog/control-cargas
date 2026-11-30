@@ -21,6 +21,7 @@ import {
   Truck,
   UserCheck,
   Monitor,
+  Eye,
   ShieldCheck,
   Settings,
   Bell,
@@ -62,6 +63,13 @@ const MODULOS_DISPONIBLES: ModuloCard[] = [
     icon: Monitor,
   },
   {
+    id: 'monitor_flota',
+    titulo: 'Monitor de Unidades y Choferes',
+    descripcion: 'Consulta en tiempo real de unidades y choferes (solo lectura)',
+    href: '/monitor-flota',
+    icon: Eye,
+  },
+  {
     id: 'flota',
     titulo: 'Control de Flota',
     descripcion: 'Expediente de unidades, seguros, tarjetas y licencias',
@@ -80,6 +88,7 @@ const MODULOS_DISPONIBLES: ModuloCard[] = [
 const RUTA_POR_MODULO: Record<ModuloApp, string> = {
   patio: '/patio',
   monitor: '/monitor',
+  monitor_flota: '/monitor-flota',
   flota: '/flota',
   chofer: '/chofer',
   catalogos: '/catalogos',

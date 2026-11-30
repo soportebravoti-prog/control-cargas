@@ -14,6 +14,7 @@ import { Lock, Mail, Eye, EyeOff, AlertCircle, LogIn } from 'lucide-react';
 const RUTA_POR_MODULO: Record<ModuloApp, string> = {
   patio: '/patio',
   monitor: '/monitor',
+  monitor_flota: '/monitor-flota',
   flota: '/flota',
   chofer: '/chofer',
   catalogos: '/catalogos',
