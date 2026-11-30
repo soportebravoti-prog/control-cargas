@@ -11,6 +11,9 @@ import {
   PerfilUsuario,
   ModuloApp,
   RolBaseUsuario,
+  obtenerMarcaUnidad,
+  obtenerModeloUnidad,
+  obtenerTituloUnidad,
 } from '@/lib/firebase';
 import { descargarCargasCSV } from '@/lib/exportarCargas';
 import {
@@ -114,15 +117,19 @@ function CatalogosContenido() {
   const [fechaDescarga, setFechaDescarga] = useState('');
   const [descargando, setDescargando] = useState(false);
 
-  // Crear nueva unidad
-  const [nombreUnidad, setNombreUnidad] = useState('');
+  // Crear nueva unidad (Marca, Modelo, Año)
+  const [marcaUnidad, setMarcaUnidad] = useState('');
+  const [modeloUnidad, setModeloUnidad] = useState('');
+  const [anioUnidad, setAnioUnidad] = useState('');
   const [placasUnidad, setPlacasUnidad] = useState('');
   const [choferDefaultId, setChoferDefaultId] = useState('');
   const [guardandoUnidad, setGuardandoUnidad] = useState(false);
 
   // Editar unidad existente
   const [editUnidadId, setEditUnidadId] = useState<string | null>(null);
-  const [editNombreUnidad, setEditNombreUnidad] = useState('');
+  const [editMarcaUnidad, setEditMarcaUnidad] = useState('');
+  const [editModeloUnidad, setEditModeloUnidad] = useState('');
+  const [editAnioUnidad, setEditAnioUnidad] = useState('');
   const [editPlacasUnidad, setEditPlacasUnidad] = useState('');
   const [editChoferDefaultId, setEditChoferDefaultId] = useState('');
 
@@ -179,7 +186,7 @@ function CatalogosContenido() {
 
     const unsubU = onSnapshot(query(collection(db, coleccion('unidades'))), (snap) => {
       const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Unidad));
-      list.sort((a, b) => a.nombre.localeCompare(b.nombre));
+      list.sort((a, b) => obtenerTituloUnidad(a).localeCompare(obtenerTituloUnidad(b)));
       setUnidades(list);
     });
 
@@ -303,17 +310,31 @@ function CatalogosContenido() {
   // --- CRUD VEHÍCULOS / UNIDADES ---
   const crearUnidad = async (e: React.FormEvent) => {
     e.preventDefault();
-    const limpio = nombreUnidad.trim();
-    if (!limpio) return;
+    const marcaLimpia = marcaUnidad.trim();
+    const modeloLimpio = modeloUnidad.trim();
+    if (!marcaLimpia || !modeloLimpio) return;
+
+    const anioNum = anioUnidad.trim() ? Number(anioUnidad.trim()) : null;
+    const anioValido = anioNum && !Number.isNaN(anioNum) ? anioNum : null;
+    const marcaModeloCompuesto = [marcaLimpia, modeloLimpio].filter(Boolean).join(' ');
+    const nombreConAnio = anioValido
+      ? `${marcaModeloCompuesto} (${anioValido})`
+      : marcaModeloCompuesto;
 
     setGuardandoUnidad(true);
     await addDoc(collection(db, coleccion('unidades')), {
-      nombre: limpio,
+      nombre: nombreConAnio,
+      marca: marcaLimpia,
+      modelo: modeloLimpio,
+      marcaModelo: marcaModeloCompuesto,
+      anio: anioValido,
       placas: placasUnidad.trim().toUpperCase(),
       choferDefaultId: choferDefaultId || '',
       activo: true,
     });
-    setNombreUnidad('');
+    setMarcaUnidad('');
+    setModeloUnidad('');
+    setAnioUnidad('');
     setPlacasUnidad('');
     setChoferDefaultId('');
     setGuardandoUnidad(false);
@@ -321,17 +342,31 @@ function CatalogosContenido() {
 
   const empezarEditarUnidad = (u: Unidad) => {
     setEditUnidadId(u.id);
-    setEditNombreUnidad(u.nombre);
+    setEditMarcaUnidad(obtenerMarcaUnidad(u));
+    setEditModeloUnidad(obtenerModeloUnidad(u));
+    setEditAnioUnidad(u.anio !== undefined && u.anio !== null ? String(u.anio) : '');
     setEditPlacasUnidad(u.placas || '');
     setEditChoferDefaultId(u.choferDefaultId || '');
   };
 
   const guardarEdicionUnidad = async (unidadId: string) => {
-    const limpio = editNombreUnidad.trim();
-    if (!limpio) return;
+    const marcaLimpia = editMarcaUnidad.trim();
+    const modeloLimpio = editModeloUnidad.trim();
+    if (!marcaLimpia || !modeloLimpio) return;
+
+    const anioNum = editAnioUnidad.trim() ? Number(editAnioUnidad.trim()) : null;
+    const anioValido = anioNum && !Number.isNaN(anioNum) ? anioNum : null;
+    const marcaModeloCompuesto = [marcaLimpia, modeloLimpio].filter(Boolean).join(' ');
+    const nombreConAnio = anioValido
+      ? `${marcaModeloCompuesto} (${anioValido})`
+      : marcaModeloCompuesto;
 
     await updateDoc(doc(db, coleccion('unidades'), unidadId), {
-      nombre: limpio,
+      nombre: nombreConAnio,
+      marca: marcaLimpia,
+      modelo: modeloLimpio,
+      marcaModelo: marcaModeloCompuesto,
+      anio: anioValido,
       placas: editPlacasUnidad.trim().toUpperCase(),
       choferDefaultId: editChoferDefaultId || '',
     });
@@ -345,7 +380,9 @@ function CatalogosContenido() {
   };
 
   const eliminarUnidad = async (u: Unidad) => {
-    const ok = window.confirm(`¿Eliminar definitivamente el vehículo "${u.nombre}"?`);
+    const ok = window.confirm(
+      `¿Eliminar definitivamente el vehículo "${obtenerTituloUnidad(u)}"?`
+    );
     if (!ok) return;
     await deleteDoc(doc(db, coleccion('unidades'), u.id));
   };
@@ -668,7 +705,6 @@ function CatalogosContenido() {
       </header>
 
       <div className="max-w-6xl mx-auto p-4 space-y-6">
-        {/* Navegación de pestañas de administración */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           <button
             type="button"
@@ -723,7 +759,6 @@ function CatalogosContenido() {
           </button>
         </div>
 
-        {/* Barra superior de descarga de reporte */}
         <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="text-sm font-bold text-slate-800">Descargar Reporte (Excel / CSV)</div>
@@ -770,20 +805,51 @@ function CatalogosContenido() {
                 onSubmit={crearUnidad}
                 className="space-y-3 bg-slate-50 p-4 rounded-xl border border-slate-200"
               >
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      Nombre / Unidad *
+                      Marca *
                     </label>
                     <input
                       type="text"
                       required
-                      placeholder="Ej. NP300 Blanca"
-                      value={nombreUnidad}
-                      onChange={(e) => setNombreUnidad(e.target.value)}
+                      placeholder="Ej. Volkswagen"
+                      value={marcaUnidad}
+                      onChange={(e) => setMarcaUnidad(e.target.value)}
                       className="w-full rounded-xl border border-slate-300 p-2.5 text-sm bg-white focus:ring-2 focus:ring-amber-500 outline-none"
                     />
                   </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Modelo *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Ej. Saveiro"
+                      value={modeloUnidad}
+                      onChange={(e) => setModeloUnidad(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 p-2.5 text-sm bg-white focus:ring-2 focus:ring-amber-500 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Año *
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={1980}
+                      max={2035}
+                      placeholder="Ej. 2022"
+                      value={anioUnidad}
+                      onChange={(e) => setAnioUnidad(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 p-2.5 text-sm bg-white focus:ring-2 focus:ring-amber-500 outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 mb-1">
                       Placas (opcional)
@@ -796,24 +862,23 @@ function CatalogosContenido() {
                       className="w-full rounded-xl border border-slate-300 p-2.5 text-sm uppercase bg-white focus:ring-2 focus:ring-amber-500 outline-none"
                     />
                   </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Chofer predeterminado (opcional)
-                  </label>
-                  <select
-                    value={choferDefaultId}
-                    onChange={(e) => setChoferDefaultId(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 p-2.5 text-sm bg-white focus:ring-2 focus:ring-amber-500 outline-none"
-                  >
-                    <option value="">Sin chofer asignado...</option>
-                    {choferesActivos.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.nombre}
-                      </option>
-                    ))}
-                  </select>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      Chofer predeterminado (opcional)
+                    </label>
+                    <select
+                      value={choferDefaultId}
+                      onChange={(e) => setChoferDefaultId(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 p-2.5 text-sm bg-white focus:ring-2 focus:ring-amber-500 outline-none"
+                    >
+                      <option value="">Sin chofer asignado...</option>
+                      {choferesActivos.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.nombre}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
                 <button
@@ -835,6 +900,7 @@ function CatalogosContenido() {
                   unidades.map((u) => {
                     const choferAsignado = obtenerNombreChofer(u.choferDefaultId);
                     const editando = editUnidadId === u.id;
+                    const tituloUnidad = obtenerTituloUnidad(u);
 
                     return (
                       <div
@@ -847,14 +913,32 @@ function CatalogosContenido() {
                       >
                         {editando ? (
                           <div className="space-y-2.5">
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                               <input
                                 type="text"
-                                value={editNombreUnidad}
-                                onChange={(e) => setEditNombreUnidad(e.target.value)}
-                                placeholder="Nombre vehículo"
+                                value={editMarcaUnidad}
+                                onChange={(e) => setEditMarcaUnidad(e.target.value)}
+                                placeholder="Marca"
                                 className="rounded-lg border border-amber-400 px-3 py-1.5 text-sm outline-none"
                               />
+                              <input
+                                type="text"
+                                value={editModeloUnidad}
+                                onChange={(e) => setEditModeloUnidad(e.target.value)}
+                                placeholder="Modelo"
+                                className="rounded-lg border border-amber-400 px-3 py-1.5 text-sm outline-none"
+                              />
+                              <input
+                                type="number"
+                                min={1980}
+                                max={2035}
+                                value={editAnioUnidad}
+                                onChange={(e) => setEditAnioUnidad(e.target.value)}
+                                placeholder="Año"
+                                className="rounded-lg border border-amber-400 px-3 py-1.5 text-sm outline-none"
+                              />
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                               <input
                                 type="text"
                                 value={editPlacasUnidad}
@@ -862,19 +946,19 @@ function CatalogosContenido() {
                                 placeholder="Placas"
                                 className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm uppercase outline-none"
                               />
+                              <select
+                                value={editChoferDefaultId}
+                                onChange={(e) => setEditChoferDefaultId(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white outline-none"
+                              >
+                                <option value="">Sin chofer asignado</option>
+                                {choferesActivos.map((c) => (
+                                  <option key={c.id} value={c.id}>
+                                    {c.nombre}
+                                  </option>
+                                ))}
+                              </select>
                             </div>
-                            <select
-                              value={editChoferDefaultId}
-                              onChange={(e) => setEditChoferDefaultId(e.target.value)}
-                              className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm bg-white outline-none"
-                            >
-                              <option value="">Sin chofer asignado</option>
-                              {choferesActivos.map((c) => (
-                                <option key={c.id} value={c.id}>
-                                  {c.nombre}
-                                </option>
-                              ))}
-                            </select>
                             <div className="flex justify-end gap-2">
                               <button
                                 type="button"
@@ -896,7 +980,9 @@ function CatalogosContenido() {
                           <div className="flex items-start justify-between gap-2">
                             <div className="space-y-1">
                               <div className="flex items-center gap-2 flex-wrap">
-                                <span className="font-bold text-sm text-slate-900">{u.nombre}</span>
+                                <span className="font-bold text-sm text-slate-900">
+                                  {tituloUnidad}
+                                </span>
                                 {u.placas && (
                                   <span className="text-xs font-semibold bg-slate-100 border border-slate-300 text-slate-700 px-2 py-0.5 rounded">
                                     {u.placas}

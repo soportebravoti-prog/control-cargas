@@ -2,7 +2,14 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { db, coleccion, Unidad, Chofer, Carga } from '@/lib/firebase';
+import {
+  db,
+  coleccion,
+  Unidad,
+  Chofer,
+  Carga,
+  obtenerTituloUnidad,
+} from '@/lib/firebase';
 import { descargarCargasCSV } from '@/lib/exportarCargas';
 import { DesbloqueoAudioModal } from '@/components/DesbloqueoAudioModal';
 import { PanelAvisos } from '@/components/PanelAvisos';
@@ -44,12 +51,13 @@ type UnidadExtendida = Unidad & {
   descripcion?: string;
   tipo?: string;
   color?: string;
-  anio?: string | number;
+  anio?: string | number | null;
 };
 
 type CargaExtendida = Carga & {
   unidadId?: string;
   unidadModelo?: string;
+  unidadAnio?: string | number | null;
 };
 
 interface RecordatorioNivelesToast {
@@ -60,8 +68,8 @@ interface RecordatorioNivelesToast {
 const MENSAJE_RECORDATORIO_NIVELES =
   'Recuerda al chofer checar los niveles y condiciones de su unidad';
 
-function normalizar(txt?: string): string {
-  return (txt || '')
+function normalizar(txt?: string | number | null): string {
+  return String(txt || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .trim()
@@ -69,17 +77,13 @@ function normalizar(txt?: string): string {
 }
 
 function obtenerDetalleModeloUnidad(u: UnidadExtendida): string {
-  const nombreNorm = normalizar(u.nombre);
+  const tituloNorm = normalizar(obtenerTituloUnidad(u));
   const candidatos = [
-    u.marcaModelo,
-    u.modelo,
-    u.submarca,
-    u.version,
-    u.marca,
-    u.descripcion,
     u.tipo,
     u.color,
-    u.anio ? String(u.anio) : '',
+    u.submarca,
+    u.version,
+    u.descripcion,
   ]
     .map((v) => (v || '').trim())
     .filter(Boolean);
@@ -87,7 +91,7 @@ function obtenerDetalleModeloUnidad(u: UnidadExtendida): string {
   const unicos: string[] = [];
   for (const item of candidatos) {
     const itemNorm = normalizar(item);
-    if (!itemNorm || itemNorm === nombreNorm) continue;
+    if (!itemNorm || itemNorm === tituloNorm) continue;
     if (!unicos.some((existente) => normalizar(existente) === itemNorm)) {
       unicos.push(item);
     }
@@ -96,24 +100,54 @@ function obtenerDetalleModeloUnidad(u: UnidadExtendida): string {
 }
 
 function formatearEtiquetaUnidad(u: UnidadExtendida, estaEnRuta = false): string {
-  const modelo = obtenerDetalleModeloUnidad(u);
+  const titulo = obtenerTituloUnidad(u);
+  const extra = obtenerDetalleModeloUnidad(u);
   const placas = (u.placas || '').trim();
-  const partes = [u.nombre];
-  if (modelo) partes.push(modelo);
+  const partes = [titulo];
+  if (extra) partes.push(extra);
   if (placas) partes.push(`Placas: ${placas}`);
   let texto = partes.join(' — ');
   if (estaEnRuta) texto += ' [EN RUTA]';
   return texto;
 }
 
-function cargaPerteneceAUnidad(carga: CargaExtendida, unidad: UnidadExtendida): boolean {
+function cargaPerteneceAUnidad(
+  carga: CargaExtendida,
+  unidad: UnidadExtendida,
+  todasLasUnidades: UnidadExtendida[]
+): boolean {
   if (carga.unidadId) {
     return carga.unidadId === unidad.id;
   }
+
   const cNombre = normalizar(carga.unidadNombre);
+  if (!cNombre) return false;
+
+  const uTitulo = normalizar(obtenerTituloUnidad(unidad));
   const uNombre = normalizar(unidad.nombre);
   const uEtiqueta = normalizar(formatearEtiquetaUnidad(unidad, false));
-  return Boolean(cNombre && (cNombre === uNombre || cNombre === uEtiqueta));
+  const coincideTexto = cNombre === uTitulo || cNombre === uNombre || cNombre === uEtiqueta;
+  if (!coincideTexto) return false;
+
+  if (
+    carga.unidadAnio !== undefined &&
+    carga.unidadAnio !== null &&
+    String(carga.unidadAnio).trim() !== '' &&
+    unidad.anio !== undefined &&
+    unidad.anio !== null &&
+    String(unidad.anio).trim() !== '' &&
+    String(carga.unidadAnio).trim() !== String(unidad.anio).trim()
+  ) {
+    return false;
+  }
+
+  const duplicados = todasLasUnidades.filter((item) => {
+    const tItem = normalizar(obtenerTituloUnidad(item));
+    const nItem = normalizar(item.nombre);
+    return tItem === cNombre || nItem === cNombre;
+  }).length;
+
+  return duplicados <= 1;
 }
 
 function PatioContenido() {
@@ -263,7 +297,7 @@ function PatioContenido() {
 
     const unsubU = onSnapshot(qUnidades, (snap) => {
       const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as UnidadExtendida));
-      list.sort((a, b) => a.nombre.localeCompare(b.nombre));
+      list.sort((a, b) => obtenerTituloUnidad(a).localeCompare(obtenerTituloUnidad(b)));
       setUnidades(list);
     });
 
@@ -356,7 +390,7 @@ function PatioContenido() {
     }
 
     const activaEnRuta = cargasHoy.find(
-      (c) => cargaPerteneceAUnidad(c, unidad) && c.estado === 'EN_RUTA'
+      (c) => cargaPerteneceAUnidad(c, unidad, unidades) && c.estado === 'EN_RUTA'
     );
     if (activaEnRuta) {
       setCargaEnRutaPorFinalizar(activaEnRuta);
@@ -406,13 +440,18 @@ function PatioContenido() {
   };
 
   const unidadSeleccionada = unidades.find((u) => u.id === unidadId);
+  const tituloUnidadSeleccionada = unidadSeleccionada
+    ? obtenerTituloUnidad(unidadSeleccionada)
+    : '';
   const modeloUnidadSeleccionada = unidadSeleccionada
     ? obtenerDetalleModeloUnidad(unidadSeleccionada)
     : '';
 
   const vueltaCalculada = unidadSeleccionada
     ? cargasHoy.filter(
-        (c) => cargaPerteneceAUnidad(c, unidadSeleccionada) && c.estado !== 'CANCELADA'
+        (c) =>
+          cargaPerteneceAUnidad(c, unidadSeleccionada, unidades) &&
+          c.estado !== 'CANCELADA'
       ).length + 1
     : 1;
 
@@ -422,10 +461,11 @@ function PatioContenido() {
 
     const unidad = unidades.find((u) => u.id === unidadId)!;
     const chofer = choferes.find((c) => c.id === choferId)!;
+    const tituloUnidad = obtenerTituloUnidad(unidad);
     const modeloUnidad = obtenerDetalleModeloUnidad(unidad);
 
     const sigueEnRuta = cargasHoy.find(
-      (c) => cargaPerteneceAUnidad(c, unidad) && c.estado === 'EN_RUTA'
+      (c) => cargaPerteneceAUnidad(c, unidad, unidades) && c.estado === 'EN_RUTA'
     );
     if (sigueEnRuta) {
       setCargaEnRutaPorFinalizar(sigueEnRuta);
@@ -440,8 +480,9 @@ function PatioContenido() {
     omitirSiguienteTonoRef.current = true;
     await addDoc(collection(db, coleccion('cargas')), {
       unidadId: unidad.id,
-      unidadNombre: unidad.nombre,
+      unidadNombre: tituloUnidad,
       unidadModelo: modeloUnidad,
+      unidadAnio: unidad.anio ?? null,
       choferId: chofer.id,
       choferNombre: chofer.nombre,
       destino: destino.trim(),
@@ -454,7 +495,7 @@ function PatioContenido() {
       fechaOperacion: hoy,
     });
 
-    dispararNotificacionNiveles(unidad.nombre, chofer.nombre);
+    dispararNotificacionNiveles(tituloUnidad, chofer.nombre);
 
     setUnidadId('');
     setChoferId('');
@@ -534,6 +575,14 @@ function PatioContenido() {
     }
   };
 
+  const resolverTituloDeCarga = (carga: CargaExtendida): string => {
+    if (carga.unidadId) {
+      const u = unidades.find((item) => item.id === carga.unidadId);
+      if (u) return obtenerTituloUnidad(u);
+    }
+    return carga.unidadNombre;
+  };
+
   const resolverModeloDeCarga = (carga: CargaExtendida): string => {
     if (carga.unidadModelo && carga.unidadModelo.trim()) {
       return carga.unidadModelo.trim();
@@ -541,6 +590,7 @@ function PatioContenido() {
     const u = unidades.find(
       (item) =>
         (carga.unidadId && item.id === carga.unidadId) ||
+        normalizar(obtenerTituloUnidad(item)) === normalizar(carga.unidadNombre) ||
         normalizar(item.nombre) === normalizar(carga.unidadNombre)
     );
     return u ? obtenerDetalleModeloUnidad(u) : '';
@@ -633,7 +683,7 @@ function PatioContenido() {
                   <option value="">Seleccionar unidad...</option>
                   {unidades.map((u) => {
                     const estaEnRuta = cargasHoy.some(
-                      (c) => cargaPerteneceAUnidad(c, u) && c.estado === 'EN_RUTA'
+                      (c) => cargaPerteneceAUnidad(c, u, unidades) && c.estado === 'EN_RUTA'
                     );
                     return (
                       <option key={u.id} value={u.id}>
@@ -670,7 +720,7 @@ function PatioContenido() {
                   </div>
                   <div className="min-w-0">
                     <p className="text-sm font-extrabold text-slate-900 truncate">
-                      {unidadSeleccionada.nombre}
+                      {tituloUnidadSeleccionada}
                       {modeloUnidadSeleccionada ? ` — ${modeloUnidadSeleccionada}` : ''}
                     </p>
                     <p className="text-xs text-slate-600 truncate">
@@ -678,12 +728,7 @@ function PatioContenido() {
                       <span className="font-semibold">
                         {unidadSeleccionada.placas || 'Sin placas'}
                       </span>
-                      {!modeloUnidadSeleccionada && (
-                        <span className="text-amber-700">
-                          {' '}
-                          — (Sin modelo capturado en Control de Flota)
-                        </span>
-                      )}
+                      {unidadSeleccionada.anio ? ` • Año ${unidadSeleccionada.anio}` : ''}
                     </p>
                   </div>
                 </div>
@@ -773,6 +818,7 @@ function PatioContenido() {
               </div>
             ) : (
               cargandoAhora.map((carga) => {
+                const tituloUnidad = resolverTituloDeCarga(carga);
                 const modeloUnidad = resolverModeloDeCarga(carga);
                 return (
                   <div
@@ -783,7 +829,7 @@ function PatioContenido() {
                       <div className="flex-1">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-bold text-lg text-slate-900">
-                            {carga.unidadNombre}
+                            {tituloUnidad}
                             {modeloUnidad ? ` — ${modeloUnidad}` : ''}
                           </span>
                           <span className="text-xs font-bold bg-slate-100 text-slate-700 px-2 py-0.5 rounded">
@@ -926,6 +972,7 @@ function PatioContenido() {
               </div>
             ) : (
               enRutaHoy.map((carga) => {
+                const tituloUnidad = resolverTituloDeCarga(carga);
                 const modeloUnidad = resolverModeloDeCarga(carga);
                 return (
                   <div
@@ -936,7 +983,7 @@ function PatioContenido() {
                       <div className="flex-1">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-bold text-lg text-slate-900">
-                            {carga.unidadNombre}
+                            {tituloUnidad}
                             {modeloUnidad ? ` — ${modeloUnidad}` : ''}
                           </span>
                           <span className="text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded">
@@ -1117,6 +1164,7 @@ function PatioContenido() {
                   </p>
                 ) : (
                   finalizadasHoy.map((carga) => {
+                    const tituloUnidad = resolverTituloDeCarga(carga);
                     const modeloUnidad = resolverModeloDeCarga(carga);
                     return (
                       <div
@@ -1126,7 +1174,7 @@ function PatioContenido() {
                         <div className="flex justify-between items-start gap-2">
                           <div>
                             <span className="font-bold text-slate-800">
-                              {carga.unidadNombre}
+                              {tituloUnidad}
                               {modeloUnidad ? ` — ${modeloUnidad}` : ''}
                             </span>{' '}
                             <span className="text-xs text-slate-500">
@@ -1204,6 +1252,7 @@ function PatioContenido() {
                   </p>
                 ) : (
                   canceladasHoy.map((carga) => {
+                    const tituloUnidad = resolverTituloDeCarga(carga);
                     const modeloUnidad = resolverModeloDeCarga(carga);
                     return (
                       <div
@@ -1213,7 +1262,7 @@ function PatioContenido() {
                         <div className="flex justify-between items-start gap-2">
                           <div>
                             <span className="font-bold text-slate-800">
-                              {carga.unidadNombre}
+                              {tituloUnidad}
                               {modeloUnidad ? ` — ${modeloUnidad}` : ''}
                             </span>{' '}
                             <span className="text-xs text-slate-500">
@@ -1293,7 +1342,7 @@ function PatioContenido() {
               <div>
                 <h3 className="font-bold text-base leading-tight">Esta unidad está en ruta</h3>
                 <p className="text-xs text-slate-300">
-                  {cargaEnRutaPorFinalizar.unidadNombre}
+                  {resolverTituloDeCarga(cargaEnRutaPorFinalizar)}
                   {resolverModeloDeCarga(cargaEnRutaPorFinalizar)
                     ? ` — ${resolverModeloDeCarga(cargaEnRutaPorFinalizar)}`
                     : ''}{' '}
@@ -1360,7 +1409,7 @@ function PatioContenido() {
                 <div>
                   <h3 className="font-bold text-base leading-tight">Cancelar Salida a Ruta</h3>
                   <p className="text-xs text-slate-300">
-                    {cargaACancelar.unidadNombre}
+                    {resolverTituloDeCarga(cargaACancelar)}
                     {resolverModeloDeCarga(cargaACancelar)
                       ? ` — ${resolverModeloDeCarga(cargaACancelar)}`
                       : ''}{' '}

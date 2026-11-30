@@ -23,10 +23,6 @@ if (typeof window !== 'undefined') {
   setPersistence(auth, browserLocalPersistence).catch(() => {});
 }
 
-/**
- * En localhost usa prefijo `dev_` para separar pruebas de la operación real en Vercel.
- * En producción (Vercel u otro dominio) devuelve el nombre exacto de la colección.
- */
 export function coleccion(base: string): string {
   if (typeof window !== 'undefined') {
     const host = window.location.hostname;
@@ -37,9 +33,6 @@ export function coleccion(base: string): string {
   return base;
 }
 
-/**
- * Perfiles de usuario y permisos por módulo (usa `dev_usuarios` en local y `usuarios` en producción).
- */
 export function coleccionUsuarios(): string {
   return coleccion('usuarios');
 }
@@ -89,6 +82,8 @@ export interface FotosUnidad {
 export interface Unidad {
   id: string;
   nombre: string;
+  marca?: string;
+  modelo?: string;
   activo: boolean;
   choferDefaultId?: string | null;
   tipo?: string;
@@ -114,6 +109,49 @@ export interface Unidad {
   fotoTrasero?: string;
   fotoCostadoIzq?: string;
   fotoCostadoDer?: string;
+}
+
+export function obtenerMarcaUnidad(u: {
+  nombre?: string;
+  marca?: string;
+  marcaModelo?: string;
+}): string {
+  if (u.marca?.trim()) return u.marca.trim();
+  if (u.nombre?.trim()) return u.nombre.trim();
+  return '';
+}
+
+export function obtenerModeloUnidad(u: {
+  modelo?: string;
+  marcaModelo?: string;
+  marca?: string;
+  nombre?: string;
+}): string {
+  if (u.modelo?.trim()) return u.modelo.trim();
+  const combinado = (u.marcaModelo || '').trim();
+  if (!combinado) return '';
+  const marca = obtenerMarcaUnidad(u);
+  if (marca && combinado.toLowerCase().startsWith(marca.toLowerCase())) {
+    const resto = combinado.slice(marca.length).trim();
+    return resto || combinado;
+  }
+  return combinado;
+}
+
+export function obtenerTituloUnidad(u: {
+  nombre?: string;
+  marca?: string;
+  modelo?: string;
+  marcaModelo?: string;
+  anio?: string | number | null;
+}): string {
+  const marca = obtenerMarcaUnidad(u);
+  const modelo = obtenerModeloUnidad(u);
+  const anio = u.anio !== undefined && u.anio !== null ? String(u.anio).trim() : '';
+
+  const base =
+    [marca, modelo].filter(Boolean).join(' ').trim() || (u.nombre || 'Unidad').trim();
+  return anio ? `${base} (${anio})` : base;
 }
 
 export interface Chofer {
@@ -144,6 +182,7 @@ export interface Carga {
   unidadId?: string;
   unidadNombre: string;
   unidadModelo?: string;
+  unidadAnio?: string | number | null;
   choferId?: string | null;
   choferNombre: string;
   destino: string;

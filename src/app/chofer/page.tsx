@@ -14,6 +14,7 @@ import {
   Unidad,
   NivelRevision,
   PerfilUsuario,
+  obtenerTituloUnidad,
 } from '@/lib/firebase';
 import { BotonTema, useTemaApp } from '@/components/BotonTema';
 import ProteccionModulo from '@/components/ProteccionModulo';
@@ -54,6 +55,7 @@ interface CargaDoc {
   unidad?: string;
   unidadNombre?: string;
   unidadModelo?: string;
+  unidadAnio?: string | number | null;
   unidadId?: string;
   chofer?: string;
   choferNombre?: string;
@@ -77,7 +79,7 @@ type UnidadExtendida = Unidad & {
   descripcion?: string;
   tipo?: string;
   color?: string;
-  anio?: string | number;
+  anio?: string | number | null;
 };
 
 interface InfoUnidadEnRuta {
@@ -102,8 +104,8 @@ function obtenerHoraActualTexto(): string {
   });
 }
 
-function normalizarTexto(txt?: string): string {
-  return (txt || '')
+function normalizarTexto(txt?: string | number | null): string {
+  return String(txt || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .trim()
@@ -126,17 +128,13 @@ function obtenerChoferDeCarga(cg: CargaDoc): string {
 }
 
 function obtenerDetalleModeloUnidad(u: UnidadExtendida): string {
-  const nombreNorm = normalizarTexto(u.nombre);
+  const tituloNorm = normalizarTexto(obtenerTituloUnidad(u));
   const candidatos = [
-    u.marcaModelo,
-    u.modelo,
-    u.submarca,
-    u.version,
     u.marca,
-    u.descripcion,
+    u.modelo,
+    u.anio ? String(u.anio) : '',
     u.tipo,
     u.color,
-    u.anio ? String(u.anio) : '',
   ]
     .map((v) => (v || '').trim())
     .filter(Boolean);
@@ -144,7 +142,7 @@ function obtenerDetalleModeloUnidad(u: UnidadExtendida): string {
   const unicos: string[] = [];
   for (const item of candidatos) {
     const itemNorm = normalizarTexto(item);
-    if (!itemNorm || itemNorm === nombreNorm) continue;
+    if (!itemNorm || itemNorm === tituloNorm) continue;
     if (!unicos.some((existente) => normalizarTexto(existente) === itemNorm)) {
       unicos.push(item);
     }
@@ -152,19 +150,56 @@ function obtenerDetalleModeloUnidad(u: UnidadExtendida): string {
   return unicos.join(' • ');
 }
 
-function cargaPerteneceAUnidadExacta(cg: CargaDoc, unidad: UnidadExtendida): boolean {
+function cargaPerteneceAUnidadExacta(
+  cg: CargaDoc,
+  unidad: UnidadExtendida,
+  todasLasUnidades?: UnidadExtendida[]
+): boolean {
   if (cg.unidadId) {
     return cg.unidadId === unidad.id;
   }
+
   const nombreCarga = normalizarTexto(obtenerUnidadDeCarga(cg));
+  if (!nombreCarga) return false;
+
+  const tituloUnidad = normalizarTexto(obtenerTituloUnidad(unidad));
   const nombreUnidad = normalizarTexto(unidad.nombre);
-  if (!nombreCarga || nombreCarga !== nombreUnidad) return false;
+  const coincideTexto = nombreCarga === tituloUnidad || nombreCarga === nombreUnidad;
+  if (!coincideTexto) return false;
+
+  if (
+    cg.unidadAnio !== undefined &&
+    cg.unidadAnio !== null &&
+    String(cg.unidadAnio).trim() !== '' &&
+    unidad.anio !== undefined &&
+    unidad.anio !== null &&
+    String(unidad.anio).trim() !== '' &&
+    String(cg.unidadAnio).trim() !== String(unidad.anio).trim()
+  ) {
+    return false;
+  }
 
   const modeloCarga = normalizarTexto(cg.unidadModelo);
   const modeloUnidad = normalizarTexto(obtenerDetalleModeloUnidad(unidad));
-  if (modeloCarga && modeloUnidad) {
-    return modeloCarga === modeloUnidad;
+  if (modeloCarga && modeloUnidad && modeloCarga !== modeloUnidad) {
+    const anioCarga = normalizarTexto(cg.unidadAnio);
+    const anioUnidad = normalizarTexto(unidad.anio);
+    if (anioCarga && anioUnidad && anioCarga !== anioUnidad) {
+      return false;
+    }
   }
+
+  if (todasLasUnidades && todasLasUnidades.length > 0) {
+    const candidatas = todasLasUnidades.filter((item) => {
+      const tItem = normalizarTexto(obtenerTituloUnidad(item));
+      const nItem = normalizarTexto(item.nombre);
+      return tItem === nombreCarga || nItem === nombreCarga;
+    });
+    if (candidatas.length > 1) {
+      return false;
+    }
+  }
+
   return true;
 }
 
@@ -402,7 +437,7 @@ function ContenidoChofer() {
 
     const unsubU = onSnapshot(qUnidades, (snap) => {
       const lista = snap.docs.map((d) => ({ id: d.id, ...d.data() } as UnidadExtendida));
-      lista.sort((a, b) => a.nombre.localeCompare(b.nombre));
+      lista.sort((a, b) => obtenerTituloUnidad(a).localeCompare(obtenerTituloUnidad(b)));
       setUnidades(lista);
     });
 
@@ -498,9 +533,13 @@ function ContenidoChofer() {
 
   const mapaUnidadesEnRuta = useMemo(() => {
     const mapa = new Map<string, InfoUnidadEnRuta>();
+    const hoyIso = obtenerFechaHoyIso();
 
     for (const cg of cargas) {
       if (!esCargaAbierta(cg.estado) || !esCargaEnRuta(cg.estado)) continue;
+
+      const fechaDoc = cg.fechaOperacion || cg.fechaIso;
+      if (fechaDoc && fechaDoc !== hoyIso) continue;
 
       const nombreChCarga = obtenerChoferDeCarga(cg);
       const esDelChoferActual =
@@ -510,27 +549,38 @@ function ContenidoChofer() {
 
       if (esDelChoferActual) continue;
 
-      const unidadCoincidente = unidades.find((u) => cargaPerteneceAUnidadExacta(cg, u));
-      const claveUnidad =
-        unidadCoincidente?.id || cg.unidadId || normalizarTexto(obtenerUnidadDeCarga(cg));
-      if (!claveUnidad) continue;
+      const unidadCoincidente = unidades.find((u) =>
+        cargaPerteneceAUnidadExacta(cg, u, unidades)
+      );
+
+      if (cg.unidadId && !unidadCoincidente) {
+        const infoPorId: InfoUnidadEnRuta = {
+          unidadId: cg.unidadId,
+          unidadNombre: obtenerUnidadDeCarga(cg) || 'Unidad',
+          choferNombre: nombreChCarga || 'Otro chofer',
+          estado: cg.estado || 'EN_RUTA',
+          destino: cg.destino,
+        };
+        mapa.set(cg.unidadId, infoPorId);
+        continue;
+      }
+
+      if (!unidadCoincidente) continue;
 
       const info: InfoUnidadEnRuta = {
-        unidadId: unidadCoincidente?.id || cg.unidadId || claveUnidad,
-        unidadNombre:
-          unidadCoincidente?.nombre || obtenerUnidadDeCarga(cg) || 'Unidad',
+        unidadId: unidadCoincidente.id,
+        unidadNombre: obtenerTituloUnidad(unidadCoincidente),
         choferNombre: nombreChCarga || 'Otro chofer',
         estado: cg.estado || 'EN_RUTA',
         destino: cg.destino,
       };
 
-      mapa.set(claveUnidad, info);
-      if (unidadCoincidente?.id) {
-        mapa.set(unidadCoincidente.id, info);
-      }
-      const nombreNorm = normalizarTexto(obtenerUnidadDeCarga(cg));
-      if (nombreNorm) {
-        mapa.set(nombreNorm, info);
+      mapa.set(unidadCoincidente.id, info);
+      if (!cg.unidadId) {
+        const nombreNorm = normalizarTexto(obtenerUnidadDeCarga(cg));
+        if (nombreNorm) {
+          mapa.set(nombreNorm, info);
+        }
       }
     }
 
@@ -539,11 +589,14 @@ function ContenidoChofer() {
 
   const obtenerInfoUnidadEnRuta = useCallback(
     (unidadObj: UnidadExtendida): InfoUnidadEnRuta | null => {
-      return (
-        mapaUnidadesEnRuta.get(unidadObj.id) ||
-        mapaUnidadesEnRuta.get(normalizarTexto(unidadObj.nombre)) ||
-        null
-      );
+      if (mapaUnidadesEnRuta.has(unidadObj.id)) {
+        return mapaUnidadesEnRuta.get(unidadObj.id) || null;
+      }
+      const tituloNorm = normalizarTexto(obtenerTituloUnidad(unidadObj));
+      if (tituloNorm && mapaUnidadesEnRuta.has(tituloNorm)) {
+        return mapaUnidadesEnRuta.get(tituloNorm) || null;
+      }
+      return null;
     },
     [mapaUnidadesEnRuta]
   );
@@ -571,7 +624,9 @@ function ContenidoChofer() {
           (cargaActiva.unidadId
             ? listaUnidades.find((u) => u.id === cargaActiva.unidadId)
             : undefined) ||
-          listaUnidades.find((u) => cargaPerteneceAUnidadExacta(cargaActiva, u));
+          listaUnidades.find((u) =>
+            cargaPerteneceAUnidadExacta(cargaActiva, u, listaUnidades)
+          );
         if (unPatio) return { unidad: unPatio, origen: 'PATIO' };
       }
 
@@ -602,7 +657,7 @@ function ContenidoChofer() {
       const cargaActiva = listaCargas.find(
         (cg) =>
           esCargaAbierta(cg.estado) &&
-          cargaPerteneceAUnidadExacta(cg, unidadObj) &&
+          cargaPerteneceAUnidadExacta(cg, unidadObj, listaUnidades) &&
           Boolean(obtenerChoferDeCarga(cg) || cg.choferId)
       );
 
@@ -797,16 +852,23 @@ function ContenidoChofer() {
     [unidades, unidadId]
   );
 
+  const tituloUnidadActual = useMemo(
+    () => (unidadActual ? obtenerTituloUnidad(unidadActual) : ''),
+    [unidadActual]
+  );
+
   const revisionUnidadActual = useMemo(() => {
     if (!unidadActual) return null;
     return (
       revisionesHoy.find(
         (r) =>
           (r.unidadId && r.unidadId === unidadActual.id) ||
-          (!r.unidadId && normalizarTexto(r.unidadNombre) === normalizarTexto(unidadActual.nombre))
+          (!r.unidadId &&
+            (normalizarTexto(r.unidadNombre) === normalizarTexto(tituloUnidadActual) ||
+              normalizarTexto(r.unidadNombre) === normalizarTexto(unidadActual.nombre)))
       ) || null
     );
-  }, [revisionesHoy, unidadActual]);
+  }, [revisionesHoy, unidadActual, tituloUnidadActual]);
 
   const salidaEnviadaHoy = revisionUnidadActual !== null && !forzarRevisionSalida;
 
@@ -844,7 +906,7 @@ function ContenidoChofer() {
                   return;
                 }
                 handleSeleccionarUnidad(existe.id, 'QR');
-                mostrarAviso(`QR escaneado: ${existe.nombre}`);
+                mostrarAviso(`QR escaneado: ${obtenerTituloUnidad(existe)}`);
               }
             }
             if (err && err.name !== 'NotFoundException') {
@@ -900,7 +962,7 @@ function ContenidoChofer() {
           return;
         }
         handleSeleccionarUnidad(existe.id, 'QR');
-        mostrarAviso(`QR detectado: ${existe.nombre}`);
+        mostrarAviso(`QR detectado: ${obtenerTituloUnidad(existe)}`);
       } else {
         setErrorEscaner('El QR leído no corresponde a una unidad activa.');
       }
@@ -933,11 +995,11 @@ function ContenidoChofer() {
     }
 
     return abiertas.filter(
-      (cg) => unidadActual !== null && cargaPerteneceAUnidadExacta(cg, unidadActual)
+      (cg) =>
+        unidadActual !== null && cargaPerteneceAUnidadExacta(cg, unidadActual, unidades)
     );
-  }, [cargas, choferActual, unidadActual]);
+  }, [cargas, choferActual, unidadActual, unidades]);
 
-  // Acción independiente: guarda únicamente la revisión de niveles/kilometraje
   const guardarSoloRevision = async () => {
     if (ocupado) return;
     if (!choferActual) {
@@ -961,8 +1023,9 @@ function ContenidoChofer() {
         tipo: 'REVISION_SALIDA',
         tipoReporte: 'REVISION_SALIDA',
         unidadId: unidadActual.id,
-        unidadNombre: unidadActual.nombre,
+        unidadNombre: tituloUnidadActual,
         unidadModelo: obtenerDetalleModeloUnidad(unidadActual),
+        unidadAnio: unidadActual.anio ?? null,
         choferId: choferActual.id,
         choferNombre: choferActual.nombre,
         nivelCombustible: nivelCombustibleSalida,
@@ -981,7 +1044,7 @@ function ContenidoChofer() {
       setKmInicialHoy(kmNum);
       setForzarRevisionSalida(false);
       setObservacionesSalida('');
-      mostrarAviso(`Revisión guardada para ${unidadActual.nombre}.`);
+      mostrarAviso(`Revisión guardada para ${tituloUnidadActual}.`);
     } catch (err) {
       mostrarError(
         `No se pudo guardar la revisión: ${err instanceof Error ? err.message : 'Error desconocido'}`
@@ -991,7 +1054,6 @@ function ContenidoChofer() {
     }
   };
 
-  // Acción independiente: inicia ruta sin remisión (requiere que la revisión de hoy ya esté guardada)
   const iniciarRutaSinRemision = async () => {
     if (ocupado) return;
     if (!choferActual) {
@@ -1025,7 +1087,7 @@ function ContenidoChofer() {
       const cargaAbiertaUnidad = cargas.find(
         (cg) =>
           esCargaAbierta(cg.estado) &&
-          cargaPerteneceAUnidadExacta(cg, unidadActual) &&
+          cargaPerteneceAUnidadExacta(cg, unidadActual, unidades) &&
           (!choferActual ||
             !cg.choferId ||
             cg.choferId === choferActual.id ||
@@ -1036,7 +1098,7 @@ function ContenidoChofer() {
         if (esCargaEnRuta(cargaAbiertaUnidad.estado)) {
           setModalUnidadEnRuta({
             unidadId: unidadActual.id,
-            unidadNombre: unidadActual.nombre,
+            unidadNombre: tituloUnidadActual,
             choferNombre: obtenerChoferDeCarga(cargaAbiertaUnidad) || 'Otro chofer',
             estado: cargaAbiertaUnidad.estado || 'EN_RUTA',
             destino: cargaAbiertaUnidad.destino,
@@ -1045,29 +1107,32 @@ function ContenidoChofer() {
         }
         await updateDoc(doc(db, coleccion('cargas'), cargaAbiertaUnidad.id), {
           unidadId: unidadActual.id,
+          unidadNombre: tituloUnidadActual,
           unidadModelo: modeloUnidad,
+          unidadAnio: unidadActual.anio ?? null,
           choferId: choferActual.id,
           fechaOperacion: fechaHoy,
           estado: 'EN_RUTA',
           horaSalida: ahoraIso,
         });
         reproducirSonidoChofer('SALIDA');
-        mostrarAviso(`Ruta iniciada para ${unidadActual.nombre}.`);
+        mostrarAviso(`Ruta iniciada para ${tituloUnidadActual}.`);
         return;
       }
 
       const vueltasHoyUnidad = cargas.filter(
         (cg) =>
           (cg.fechaOperacion || cg.fechaIso) === fechaHoy &&
-          cargaPerteneceAUnidadExacta(cg, unidadActual) &&
+          cargaPerteneceAUnidadExacta(cg, unidadActual, unidades) &&
           normalizarTexto(cg.estado) !== 'cancelada'
       ).length;
 
       await addDoc(collection(db, coleccion('cargas')), {
         unidadId: unidadActual.id,
-        unidadNombre: unidadActual.nombre,
+        unidadNombre: tituloUnidadActual,
         unidadModelo: modeloUnidad,
-        unidad: unidadActual.nombre,
+        unidadAnio: unidadActual.anio ?? null,
+        unidad: tituloUnidadActual,
         choferId: choferActual.id,
         choferNombre: choferActual.nombre,
         chofer: choferActual.nombre,
@@ -1084,7 +1149,7 @@ function ContenidoChofer() {
 
       reproducirSonidoChofer('SALIDA');
       setDestinoSinRemision('');
-      mostrarAviso(`Ruta iniciada para ${unidadActual.nombre} (sin remisiones).`);
+      mostrarAviso(`Ruta iniciada para ${tituloUnidadActual} (sin remisiones).`);
     } catch (err) {
       mostrarError(
         `No se pudo iniciar la ruta: ${err instanceof Error ? err.message : 'Error desconocido'}`
@@ -1094,7 +1159,6 @@ function ContenidoChofer() {
     }
   };
 
-  // Acción independiente: inicia una carga existente (requiere que la revisión de hoy ya esté guardada)
   const iniciarRutaExistente = async (carga: CargaDoc) => {
     if (ocupado) return;
     if (unidadActual) {
@@ -1118,7 +1182,9 @@ function ContenidoChofer() {
         ...(unidadActual
           ? {
               unidadId: unidadActual.id,
+              unidadNombre: tituloUnidadActual,
               unidadModelo: obtenerDetalleModeloUnidad(unidadActual),
+              unidadAnio: unidadActual.anio ?? null,
             }
           : {}),
         ...(choferActual ? { choferId: choferActual.id } : {}),
@@ -1188,8 +1254,9 @@ function ContenidoChofer() {
         tipo: 'CARGA_GASOLINA',
         tipoReporte: 'GASOLINA',
         unidadId: unidadActual.id,
-        unidadNombre: unidadActual.nombre,
+        unidadNombre: tituloUnidadActual,
         unidadModelo: obtenerDetalleModeloUnidad(unidadActual),
+        unidadAnio: unidadActual.anio ?? null,
         choferId: choferActual.id,
         choferNombre: choferActual.nombre,
         litros: litrosNum,
@@ -1205,7 +1272,7 @@ function ContenidoChofer() {
       setMonto('');
       setOdometro('');
       setNotasGasolina('');
-      mostrarAviso(`Carga de ${litrosNum} L registrada en ${unidadActual.nombre}.`);
+      mostrarAviso(`Carga de ${litrosNum} L registrada en ${tituloUnidadActual}.`);
     } catch (err) {
       mostrarError(
         `No se pudo guardar la gasolina: ${err instanceof Error ? err.message : 'Error desconocido'}`
@@ -1260,8 +1327,9 @@ function ContenidoChofer() {
         tipo: 'CIERRE_DIA',
         tipoReporte: 'CIERRE_DIA',
         unidadId: unidadActual.id,
-        unidadNombre: unidadActual.nombre,
+        unidadNombre: tituloUnidadActual,
         unidadModelo: obtenerDetalleModeloUnidad(unidadActual),
+        unidadAnio: unidadActual.anio ?? null,
         choferId: choferActual.id,
         choferNombre: choferActual.nombre,
         nivelCombustible: nivelCombustibleCierre,
@@ -1286,13 +1354,13 @@ function ContenidoChofer() {
       }
 
       reproducirSonidoChofer('FINALIZADA');
-      setJornadaCerradaInfo({ hora: horaCierre, unidad: unidadActual.nombre });
+      setJornadaCerradaInfo({ hora: horaCierre, unidad: tituloUnidadActual });
       setKilometrajeCierre('');
       setTieneGolpeODano(false);
       setDescripcionDano('');
       setFotoDano('');
       setForzarRevisionSalida(false);
-      mostrarAviso(`Día cerrado y ${unidadActual.nombre} entregada.`);
+      mostrarAviso(`Día cerrado y ${tituloUnidadActual} entregada.`);
     } catch (err) {
       mostrarError(
         `No se pudo cerrar el día: ${err instanceof Error ? err.message : 'Error desconocido'}`
@@ -1653,7 +1721,7 @@ function ContenidoChofer() {
               >
                 <div>
                   <p className="font-extrabold text-sm">
-                    {unidadActual.nombre}
+                    {tituloUnidadActual}
                     {detalleModeloActual ? ` — ${detalleModeloActual}` : ''}
                   </p>
                   <p className={`text-xs ${esOscuro ? 'text-slate-400' : 'text-slate-500'}`}>
@@ -1683,12 +1751,11 @@ function ContenidoChofer() {
               >
                 <option value="">-- Escanea QR o elige tu unidad --</option>
                 {unidades.map((u) => {
-                  const detalleModelo = obtenerDetalleModeloUnidad(u);
+                  const titulo = obtenerTituloUnidad(u);
                   const ocupada = Boolean(obtenerInfoUnidadEnRuta(u));
                   return (
                     <option key={u.id} value={u.id}>
-                      {u.nombre}
-                      {detalleModelo ? ` — ${detalleModelo}` : ''}
+                      {titulo}
                       {u.placas ? ` (${u.placas})` : ''}
                       {ocupada ? ' — EN RUTA' : ''}
                     </option>
@@ -1768,7 +1835,7 @@ function ContenidoChofer() {
                   <p className="font-bold text-sm">
                     Revisión y salida —{' '}
                     {unidadActual
-                      ? `${unidadActual.nombre}${
+                      ? `${tituloUnidadActual}${
                           detalleModeloActual ? ` (${detalleModeloActual})` : ''
                         }`
                       : choferActual?.nombre}
@@ -1808,7 +1875,9 @@ function ContenidoChofer() {
                 const unidadObjCarga = unidades.find(
                   (u) =>
                     (cg.unidadId && u.id === cg.unidadId) ||
-                    (!cg.unidadId && normalizarTexto(u.nombre) === normalizarTexto(nombreUn))
+                    (!cg.unidadId &&
+                      (normalizarTexto(obtenerTituloUnidad(u)) === normalizarTexto(nombreUn) ||
+                        normalizarTexto(u.nombre) === normalizarTexto(nombreUn)))
                 );
                 const modeloCarga =
                   (cg.unidadModelo || '').trim() ||
@@ -1967,7 +2036,7 @@ function ContenidoChofer() {
               <span>
                 {ocupado
                   ? 'Guardando...'
-                  : `Registrar Gasolina${unidadActual ? ` (${unidadActual.nombre})` : ''}`}
+                  : `Registrar Gasolina${tituloUnidadActual ? ` (${tituloUnidadActual})` : ''}`}
               </span>
             </button>
           </form>
@@ -2190,7 +2259,7 @@ function ContenidoChofer() {
                 <span>
                   {ocupado
                     ? 'Cerrando jornada...'
-                    : `Cerrar Día y Entregar${unidadActual ? ` (${unidadActual.nombre})` : ''}`}
+                    : `Cerrar Día y Entregar${tituloUnidadActual ? ` (${tituloUnidadActual})` : ''}`}
                 </span>
               </button>
             </form>

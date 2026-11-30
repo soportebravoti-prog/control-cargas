@@ -2,7 +2,14 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { db, coleccion, coleccionUsuarios, Unidad, Chofer } from '@/lib/firebase';
+import {
+  db,
+  coleccion,
+  coleccionUsuarios,
+  Unidad,
+  Chofer,
+  obtenerTituloUnidad,
+} from '@/lib/firebase';
 import { useAuth } from '@/context/AuthContext';
 import { BotonTema, useTemaApp } from '@/components/BotonTema';
 import { IndicadorEstadoUnidad } from '@/components/IndicadorEstadoUnidad';
@@ -57,6 +64,7 @@ interface CargaEstadoDoc {
   unidadId?: string;
   unidadNombre?: string;
   unidad?: string;
+  unidadAnio?: string | number | null;
   choferId?: string;
   choferNombre?: string;
   chofer?: string;
@@ -66,8 +74,8 @@ interface CargaEstadoDoc {
   fechaIso?: string;
 }
 
-function normalizarTexto(txt?: string | null): string {
-  return (txt || '')
+function normalizarTexto(txt?: string | number | null): string {
+  return String(txt || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .trim()
@@ -87,12 +95,33 @@ function cargaCorrespondeAUnidad(
   todasLasUnidades: UnidadExt[]
 ): boolean {
   if (cg.unidadId) return cg.unidadId === u.id;
+
   const nombreCarga = normalizarTexto(cg.unidadNombre || cg.unidad);
+  if (!nombreCarga) return false;
+
+  const tituloUnidad = normalizarTexto(obtenerTituloUnidad(u));
   const nombreUnidad = normalizarTexto(u.nombre);
-  if (!nombreCarga || !nombreUnidad || nombreCarga !== nombreUnidad) return false;
-  const duplicados = todasLasUnidades.filter(
-    (item) => normalizarTexto(item.nombre) === nombreUnidad
-  ).length;
+  const coincideTexto = nombreCarga === tituloUnidad || nombreCarga === nombreUnidad;
+  if (!coincideTexto) return false;
+
+  if (
+    cg.unidadAnio !== undefined &&
+    cg.unidadAnio !== null &&
+    String(cg.unidadAnio).trim() !== '' &&
+    u.anio !== undefined &&
+    u.anio !== null &&
+    String(u.anio).trim() !== '' &&
+    String(cg.unidadAnio).trim() !== String(u.anio).trim()
+  ) {
+    return false;
+  }
+
+  const duplicados = todasLasUnidades.filter((item) => {
+    const tItem = normalizarTexto(obtenerTituloUnidad(item));
+    const nItem = normalizarTexto(item.nombre);
+    return tItem === nombreCarga || nItem === nombreCarga;
+  }).length;
+
   return duplicados <= 1;
 }
 
@@ -204,7 +233,7 @@ function MonitorFlotaContenido() {
 
     const unsubU = onSnapshot(qU, (snap) => {
       const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as UnidadExt));
-      list.sort((a, b) => a.nombre.localeCompare(b.nombre));
+      list.sort((a, b) => obtenerTituloUnidad(a).localeCompare(obtenerTituloUnidad(b)));
       setUnidades(list);
     });
 
@@ -287,8 +316,9 @@ function MonitorFlotaContenido() {
       const unidadObj = cargaPrincipal.unidadId
         ? unidades.find((u) => u.id === cargaPrincipal.unidadId)
         : undefined;
-      const unidadTxt =
-        unidadObj?.nombre || cargaPrincipal.unidadNombre || cargaPrincipal.unidad;
+      const unidadTxt = unidadObj
+        ? obtenerTituloUnidad(unidadObj)
+        : cargaPrincipal.unidadNombre || cargaPrincipal.unidad;
       const destinoTxt = cargaPrincipal.destino;
       const avisoDoble =
         cargasDelChofer.length > 1 ? ` (${cargasDelChofer.length} rutas activas)` : '';
@@ -313,7 +343,11 @@ function MonitorFlotaContenido() {
       const op = estadoOperativoPorUnidad.get(u.id);
       return normalizarTexto(
         [
+          obtenerTituloUnidad(u),
           u.nombre,
+          u.marca,
+          u.modelo,
+          u.anio,
           u.placas,
           u.marcaModelo,
           u.tipo,
@@ -331,7 +365,8 @@ function MonitorFlotaContenido() {
     const q = normalizarTexto(busqueda);
     if (!q) return choferes;
     return choferes.filter((c) => {
-      const unidadBase = unidades.find((u) => u.id === c.unidadAsignadaId)?.nombre || '';
+      const unidadObjBase = unidades.find((u) => u.id === c.unidadAsignadaId);
+      const unidadBase = unidadObjBase ? obtenerTituloUnidad(unidadObjBase) : '';
       const op = estadoOperativoPorChofer.get(c.id);
       const correo = c.correo || correosPorChoferId[c.id] || '';
       return normalizarTexto(
@@ -363,12 +398,13 @@ function MonitorFlotaContenido() {
 
     const fecha = hoyIso || new Date().toLocaleDateString('en-CA');
     let filas: string[][] = [];
-    let nombreArchivo = `monitor-${tab}-${fecha}.csv`;
+    const nombreArchivo = `monitor-${tab}-${fecha}.csv`;
 
     if (tab === 'unidades') {
       filas = [
         [
           'Unidad',
+          'Año',
           'Tipo / Modelo',
           'Placas',
           'Serie / VIN',
@@ -387,7 +423,8 @@ function MonitorFlotaContenido() {
           const estadoTxt = op?.enRuta ? 'EN RUTA' : op?.cargando ? 'CARGANDO' : 'DISPONIBLE';
           const choferBase = choferes.find((c) => c.id === u.choferDefaultId)?.nombre || '';
           return [
-            u.nombre,
+            obtenerTituloUnidad(u),
+            u.anio ? String(u.anio) : '',
             u.tipo || u.marcaModelo || '',
             u.placas || '',
             u.serie || '',
@@ -419,7 +456,8 @@ function MonitorFlotaContenido() {
         ],
         ...choferesFiltrados.map((c) => {
           const op = estadoOperativoPorChofer.get(c.id);
-          const unidadBase = unidades.find((u) => u.id === c.unidadAsignadaId)?.nombre || '';
+          const unidadObjBase = unidades.find((u) => u.id === c.unidadAsignadaId);
+          const unidadBase = unidadObjBase ? obtenerTituloUnidad(unidadObjBase) : '';
           const correo = c.correo || correosPorChoferId[c.id] || '';
           return [
             c.nombre,
@@ -455,6 +493,7 @@ function MonitorFlotaContenido() {
     ? 'w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white outline-none focus:border-amber-500'
     : 'w-full rounded-xl bg-slate-50 border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none focus:border-amber-500';
 
+  const tituloUnidadQr = unidadQr ? obtenerTituloUnidad(unidadQr) : '';
   const urlQrUnidad = unidadQr ? `${originUrl}/chofer?unidad=${unidadQr.id}` : '';
   const imgQrApi = urlQrUnidad
     ? `https://api.qrserver.com/v1/create-qr-code/?size=280x280&margin=10&data=${encodeURIComponent(
@@ -616,7 +655,7 @@ function MonitorFlotaContenido() {
               onChange={(e) => setBusqueda(e.target.value)}
               placeholder={
                 tab === 'unidades'
-                  ? 'Buscar unidad, placa, chofer o destino...'
+                  ? 'Buscar unidad, año, placa, chofer o destino...'
                   : 'Buscar chofer, licencia o unidad...'
               }
               className={`${claseCampo} pl-9`}
@@ -627,6 +666,7 @@ function MonitorFlotaContenido() {
         {tab === 'unidades' && (
           <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {unidadesFiltradas.map((u) => {
+              const tituloUnidad = obtenerTituloUnidad(u);
               const infoOperativa = estadoOperativoPorUnidad.get(u.id);
               const estaEnRuta = Boolean(infoOperativa?.enRuta);
               const estaCargando = Boolean(infoOperativa?.cargando);
@@ -656,7 +696,7 @@ function MonitorFlotaContenido() {
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <h2 className="text-base font-extrabold truncate">{u.nombre}</h2>
+                          <h2 className="text-base font-extrabold truncate">{tituloUnidad}</h2>
                           <IndicadorEstadoUnidad enRuta={estaEnRuta} cargando={estaCargando} />
                         </div>
                         <p
@@ -664,7 +704,8 @@ function MonitorFlotaContenido() {
                             esOscuro ? 'text-slate-400' : 'text-slate-500'
                           }`}
                         >
-                          {u.tipo || u.marcaModelo || 'Tipo sin especificar'}
+                          {u.tipo || 'Tipo sin especificar'}
+                          {u.anio ? ` • Año ${u.anio}` : ''}
                         </p>
                         {(estaEnRuta || estaCargando) && infoOperativa && (
                           <p className="text-[11px] font-semibold text-emerald-400 mt-1 truncate">
@@ -681,10 +722,10 @@ function MonitorFlotaContenido() {
                           <img
                             key={idx}
                             src={src}
-                            alt={`${u.nombre} vista ${idx + 1}`}
+                            alt={`${tituloUnidad} vista ${idx + 1}`}
                             onClick={() =>
                               setImagenAmpliada({
-                                titulo: `${u.nombre} — Vista ${idx + 1}`,
+                                titulo: `${tituloUnidad} — Vista ${idx + 1}`,
                                 src,
                               })
                             }
@@ -853,7 +894,7 @@ function MonitorFlotaContenido() {
                       <div className="flex justify-between gap-2">
                         <span className="text-slate-400">Unidad base:</span>
                         <span className="font-bold">
-                          {unidadBase ? unidadBase.nombre : 'Sin asignar'}
+                          {unidadBase ? obtenerTituloUnidad(unidadBase) : 'Sin asignar'}
                         </span>
                       </div>
                       <div className="flex justify-between gap-2">
@@ -897,7 +938,7 @@ function MonitorFlotaContenido() {
             <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
               <div>
                 <h3 className="font-bold text-base">QR de Unidad</h3>
-                <p className="text-xs text-amber-400 font-semibold">{unidadQr.nombre}</p>
+                <p className="text-xs text-amber-400 font-semibold">{tituloUnidadQr}</p>
               </div>
               <button
                 type="button"
@@ -912,7 +953,7 @@ function MonitorFlotaContenido() {
               <div className="bg-white p-3 rounded-2xl shadow">
                 <img
                   src={imgQrApi}
-                  alt={`QR ${unidadQr.nombre}`}
+                  alt={`QR ${tituloUnidadQr}`}
                   className="w-56 h-56 object-contain"
                 />
               </div>

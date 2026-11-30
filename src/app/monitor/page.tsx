@@ -2,7 +2,13 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { db, coleccion, Carga } from '@/lib/firebase';
+import {
+  db,
+  coleccion,
+  Carga,
+  Unidad,
+  obtenerTituloUnidad,
+} from '@/lib/firebase';
 import { descargarCargasCSV } from '@/lib/exportarCargas';
 import { DesbloqueoAudioModal } from '@/components/DesbloqueoAudioModal';
 import { PanelAvisos } from '@/components/PanelAvisos';
@@ -46,6 +52,9 @@ interface ChoferMonitor {
 }
 
 type CargaExtendida = Carga & {
+  unidadId?: string;
+  unidadModelo?: string;
+  unidadAnio?: string | number | null;
   choferId?: string;
 };
 
@@ -119,6 +128,7 @@ function formatearDuracion(minutos: number | null) {
 function MonitorContenido() {
   const [cargas, setCargas] = useState<CargaExtendida[]>([]);
   const [choferes, setChoferes] = useState<ChoferMonitor[]>([]);
+  const [unidades, setUnidades] = useState<Unidad[]>([]);
   const [busqueda, setBusqueda] = useState('');
   const [hoy, setHoy] = useState('');
   const [fechaConsulta, setFechaConsulta] = useState('');
@@ -213,7 +223,6 @@ function MonitorContenido() {
         hoyRef.current = fechaCalendario;
         setHoy(fechaCalendario);
 
-        // Reinicia el tablero al cambiar de día para arrancar limpio el nuevo día operativo
         estadosPreviosRef.current = {};
         cargaInicialRef.current = true;
         setCargas([]);
@@ -237,7 +246,14 @@ function MonitorContenido() {
       const lista = snap.docs.map((d) => ({ id: d.id, ...d.data() } as ChoferMonitor));
       setChoferes(lista);
     });
-    return () => unsubChoferes();
+    const unsubUnidades = onSnapshot(collection(db, coleccion('unidades')), (snap) => {
+      const lista = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Unidad));
+      setUnidades(lista);
+    });
+    return () => {
+      unsubChoferes();
+      unsubUnidades();
+    };
   }, []);
 
   useEffect(() => {
@@ -302,6 +318,14 @@ function MonitorContenido() {
     return () => unsub();
   }, [fechaConsulta, hoy]);
 
+  const resolverTituloUnidad = (carga: CargaExtendida): string => {
+    if (carga.unidadId) {
+      const u = unidades.find((item) => item.id === carga.unidadId);
+      if (u) return obtenerTituloUnidad(u);
+    }
+    return carga.unidadNombre;
+  };
+
   const buscarChoferDeCarga = (carga: CargaExtendida): ChoferMonitor | undefined => {
     if (carga.choferId) {
       const porId = choferes.find((ch) => ch.id === carga.choferId);
@@ -345,7 +369,7 @@ function MonitorContenido() {
       const mins = obtenerMinutosDiferencia(c.horaInicio, finRef);
       if (mins === null) return max;
       if (!max || mins > max.minutos) {
-        return { nombre: c.unidadNombre, minutos: mins };
+        return { nombre: resolverTituloUnidad(c), minutos: mins };
       }
       return max;
     },
@@ -366,7 +390,8 @@ function MonitorContenido() {
 
   const cargasFiltradas = activasDia.filter((c) => {
     if (!texto) return true;
-    const matchUnidad = c.unidadNombre.toLowerCase().includes(texto);
+    const tituloUn = resolverTituloUnidad(c).toLowerCase();
+    const matchUnidad = tituloUn.includes(texto) || c.unidadNombre.toLowerCase().includes(texto);
     const matchChofer = c.choferNombre.toLowerCase().includes(texto);
     const matchDestino = c.destino.toLowerCase().includes(texto);
     const matchRemision = c.remisiones.some((r) => r.toLowerCase().includes(texto));
@@ -562,7 +587,9 @@ function MonitorContenido() {
               </p>
               <p className="text-[11px] text-slate-500 truncate">
                 {ultimaSalida
-                  ? `${ultimaSalida.unidadNombre} (${formatearHoraLocal(ultimaSalida.horaSalida)})`
+                  ? `${resolverTituloUnidad(ultimaSalida)} (${formatearHoraLocal(
+                      ultimaSalida.horaSalida
+                    )})`
                   : 'Sin unidades despachadas en la fecha'}
               </p>
             </div>
@@ -592,6 +619,7 @@ function MonitorContenido() {
                     ? undefined
                     : c.horaSalida || c.horaRegreso || c.horaInicio;
                   const espera = formatearDuracion(obtenerMinutosDiferencia(c.horaInicio, finRef));
+                  const tituloUnidad = resolverTituloUnidad(c);
                   return (
                     <div
                       key={c.id}
@@ -599,8 +627,8 @@ function MonitorContenido() {
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <div className="flex items-center gap-2">
-                            <span className="text-lg font-bold text-white">{c.unidadNombre}</span>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-lg font-bold text-white">{tituloUnidad}</span>
                             <span className="text-xs font-bold bg-slate-800 text-amber-300 px-2 py-0.5 rounded">
                               Vuelta #{c.vuelta}
                             </span>
@@ -684,6 +712,7 @@ function MonitorContenido() {
                   );
                   const choferDoc = buscarChoferDeCarga(c);
                   const sinLicencia = choferSinLicenciaRegistrada(choferDoc);
+                  const tituloUnidad = resolverTituloUnidad(c);
 
                   return (
                     <div
@@ -709,7 +738,7 @@ function MonitorContenido() {
                                 sinLicencia ? 'text-red-400' : 'text-emerald-400'
                               }`}
                             />
-                            <span className="text-lg font-bold text-white">{c.unidadNombre}</span>
+                            <span className="text-lg font-bold text-white">{tituloUnidad}</span>
                             <span className="text-xs font-bold bg-emerald-950 text-emerald-300 border border-emerald-800 px-2 py-0.5 rounded">
                               Vuelta #{c.vuelta}
                             </span>
@@ -805,6 +834,7 @@ function MonitorContenido() {
                 const duracionRuta = formatearDuracion(
                   obtenerMinutosDiferencia(c.horaSalida, c.horaRegreso)
                 );
+                const tituloUnidad = resolverTituloUnidad(c);
                 return (
                   <div
                     key={c.id}
@@ -814,7 +844,7 @@ function MonitorContenido() {
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 min-w-0">
                           <span className="font-bold text-base text-white truncate">
-                            {c.unidadNombre}
+                            {tituloUnidad}
                           </span>
                           <span className="text-[11px] font-bold bg-sky-950 text-sky-300 border border-sky-800 px-2 py-0.5 rounded shrink-0">
                             Vuelta #{c.vuelta}

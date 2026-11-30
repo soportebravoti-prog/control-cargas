@@ -2,7 +2,16 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { db, coleccion, coleccionUsuarios, Unidad, Chofer } from '@/lib/firebase';
+import {
+  db,
+  coleccion,
+  coleccionUsuarios,
+  Unidad,
+  Chofer,
+  obtenerMarcaUnidad,
+  obtenerModeloUnidad,
+  obtenerTituloUnidad,
+} from '@/lib/firebase';
 import { BotonTema, useTemaApp } from '@/components/BotonTema';
 import { IndicadorEstadoUnidad } from '@/components/IndicadorEstadoUnidad';
 import { IndicadorEstadoChofer } from '@/components/IndicadorEstadoChofer';
@@ -70,6 +79,7 @@ interface CargaEstadoDoc {
   unidadNombre?: string;
   unidad?: string;
   unidadModelo?: string;
+  unidadAnio?: string | number | null;
   choferId?: string;
   choferNombre?: string;
   chofer?: string;
@@ -105,16 +115,34 @@ function cargaCorrespondeAUnidad(
     return cg.unidadId === u.id;
   }
 
-  const nombreCarga = normalizarTexto(cg.unidadNombre || cg.unidad);
+  const textoCarga = normalizarTexto(cg.unidadNombre || cg.unidad);
+  const tituloUnidad = normalizarTexto(obtenerTituloUnidad(u));
   const nombreUnidad = normalizarTexto(u.nombre);
-  if (!nombreCarga || !nombreUnidad || nombreCarga !== nombreUnidad) {
+  const marcaModeloUnidad = normalizarTexto(
+    [obtenerMarcaUnidad(u), obtenerModeloUnidad(u)].filter(Boolean).join(' ')
+  );
+
+  if (!textoCarga) return false;
+
+  const coincideTexto =
+    textoCarga === tituloUnidad ||
+    textoCarga === nombreUnidad ||
+    (marcaModeloUnidad !== '' && textoCarga === marcaModeloUnidad);
+
+  if (!coincideTexto) return false;
+
+  if (cg.unidadAnio && u.anio && String(cg.unidadAnio).trim() !== String(u.anio).trim()) {
     return false;
   }
 
-  const hayDuplicadosConEseNombre =
-    todasLasUnidades.filter((item) => normalizarTexto(item.nombre) === nombreUnidad).length > 1;
+  const hayDuplicados =
+    todasLasUnidades.filter((item) => {
+      const tItem = normalizarTexto(obtenerTituloUnidad(item));
+      const nItem = normalizarTexto(item.nombre);
+      return tItem === textoCarga || nItem === textoCarga;
+    }).length > 1;
 
-  if (hayDuplicadosConEseNombre) {
+  if (hayDuplicados) {
     return false;
   }
 
@@ -234,11 +262,11 @@ function FlotaContenido() {
 
   const [modalUnidadAbierto, setModalUnidadAbierto] = useState(false);
   const [unidadEditando, setUnidadEditando] = useState<UnidadExt | null>(null);
-  const [uNombre, setUNombre] = useState('');
-  const [uPlacas, setUPlacas] = useState('');
-  const [uMarcaModelo, setUMarcaModelo] = useState('');
-  const [uTipo, setUTipo] = useState('');
+  const [uMarca, setUMarca] = useState('');
+  const [uModelo, setUModelo] = useState('');
   const [uAnio, setUAnio] = useState('');
+  const [uPlacas, setUPlacas] = useState('');
+  const [uTipo, setUTipo] = useState('');
   const [uSerie, setUSerie] = useState('');
   const [uChoferDefaultId, setUChoferDefaultId] = useState('');
   const [uAseguradora, setUAseguradora] = useState('');
@@ -289,7 +317,7 @@ function FlotaContenido() {
 
     const unsubU = onSnapshot(qU, (snap) => {
       const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as UnidadExt));
-      list.sort((a, b) => a.nombre.localeCompare(b.nombre));
+      list.sort((a, b) => obtenerTituloUnidad(a).localeCompare(obtenerTituloUnidad(b)));
       setUnidades(list);
     });
 
@@ -375,8 +403,9 @@ function FlotaContenido() {
       const unidadObj = cargaPrincipal.unidadId
         ? unidades.find((u) => u.id === cargaPrincipal.unidadId)
         : undefined;
-      const unidadTxt =
-        unidadObj?.nombre || cargaPrincipal.unidadNombre || cargaPrincipal.unidad;
+      const unidadTxt = unidadObj
+        ? obtenerTituloUnidad(unidadObj)
+        : cargaPrincipal.unidadNombre || cargaPrincipal.unidad;
       const destinoTxt = cargaPrincipal.destino;
 
       const avisoDoble =
@@ -402,7 +431,16 @@ function FlotaContenido() {
     const tieneFotosBase = Boolean(
       u.fotos?.frente && u.fotos?.trasera && (u.fotos?.costadoIzq || u.fotos?.costadoDer)
     );
-    return !u.placas || !u.serie || !u.seguroVence || !u.tarjetaVence || !tieneFotosBase;
+    return (
+      !obtenerMarcaUnidad(u) ||
+      !obtenerModeloUnidad(u) ||
+      !u.anio ||
+      !u.placas ||
+      !u.serie ||
+      !u.seguroVence ||
+      !u.tarjetaVence ||
+      !tieneFotosBase
+    );
   };
 
   const choferEstaIncompleto = (c: ChoferExt): boolean => {
@@ -438,11 +476,11 @@ function FlotaContenido() {
   const abrirModalUnidad = (u?: UnidadExt) => {
     if (u) {
       setUnidadEditando(u);
-      setUNombre(u.nombre || '');
+      setUMarca(obtenerMarcaUnidad(u));
+      setUModelo(obtenerModeloUnidad(u));
+      setUAnio(u.anio !== undefined && u.anio !== null ? String(u.anio) : '');
       setUPlacas(u.placas || '');
-      setUMarcaModelo(u.marcaModelo || '');
       setUTipo(u.tipo || '');
-      setUAnio(u.anio ? String(u.anio) : '');
       setUSerie(u.serie || '');
       setUChoferDefaultId(u.choferDefaultId || '');
       setUAseguradora(u.aseguradora || '');
@@ -453,11 +491,11 @@ function FlotaContenido() {
       setUFotos(u.fotos || {});
     } else {
       setUnidadEditando(null);
-      setUNombre('');
-      setUPlacas('');
-      setUMarcaModelo('');
-      setUTipo('');
+      setUMarca('');
+      setUModelo('');
       setUAnio('');
+      setUPlacas('');
+      setUTipo('');
       setUSerie('');
       setUChoferDefaultId('');
       setUAseguradora('');
@@ -499,7 +537,9 @@ function FlotaContenido() {
 
   const guardarUnidad = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!uNombre.trim() || guardandoUnidad) return;
+    const marcaLimpia = uMarca.trim();
+    const modeloLimpio = uModelo.trim();
+    if (!marcaLimpia || !modeloLimpio || guardandoUnidad) return;
     if (pesoTotalFotosUnidadKB > 850) {
       alert('El peso combinado de las fotos es muy alto. Elimina o vuelve a capturar alguna.');
       return;
@@ -507,12 +547,21 @@ function FlotaContenido() {
 
     try {
       setGuardandoUnidad(true);
+      const anioNum = uAnio.trim() ? Number(uAnio.trim()) : null;
+      const anioValido = anioNum && !Number.isNaN(anioNum) ? anioNum : null;
+      const marcaModeloCompuesto = [marcaLimpia, modeloLimpio].filter(Boolean).join(' ');
+      const nombreConAnio = anioValido
+        ? `${marcaModeloCompuesto} (${anioValido})`
+        : marcaModeloCompuesto;
+
       const payload = {
-        nombre: uNombre.trim(),
+        nombre: nombreConAnio,
+        marca: marcaLimpia,
+        modelo: modeloLimpio,
+        marcaModelo: marcaModeloCompuesto,
+        anio: anioValido,
         placas: uPlacas.trim().toUpperCase(),
-        marcaModelo: uMarcaModelo.trim(),
         tipo: uTipo.trim(),
-        anio: uAnio ? Number(uAnio) : null,
         serie: uSerie.trim().toUpperCase(),
         choferDefaultId: uChoferDefaultId || null,
         aseguradora: uAseguradora.trim(),
@@ -699,6 +748,7 @@ function FlotaContenido() {
     ? 'w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white outline-none focus:border-amber-500'
     : 'w-full rounded-xl bg-slate-50 border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none focus:border-amber-500';
 
+  const tituloUnidadQr = unidadQr ? obtenerTituloUnidad(unidadQr) : '';
   const urlQrUnidad = unidadQr ? `${originUrl}/chofer?unidad=${unidadQr.id}` : '';
   const imgQrApi = urlQrUnidad
     ? `https://api.qrserver.com/v1/create-qr-code/?size=280x280&margin=10&data=${encodeURIComponent(
@@ -846,6 +896,9 @@ function FlotaContenido() {
               const estaEnRuta = Boolean(infoOperativa?.enRuta);
               const estaCargando = Boolean(infoOperativa?.cargando);
 
+              const tituloUnidad = obtenerTituloUnidad(u);
+              const marcaUnidad = obtenerMarcaUnidad(u);
+              const modeloUnidad = obtenerModeloUnidad(u);
               const incompleta = unidadEstaIncompleta(u);
               const choferBase = choferes.find((c) => c.id === u.choferDefaultId);
               const vigSeguro = estadoVigenciaFecha(u.seguroVence);
@@ -873,7 +926,7 @@ function FlotaContenido() {
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <h2 className="text-base font-extrabold truncate">{u.nombre}</h2>
+                          <h2 className="text-base font-extrabold truncate">{tituloUnidad}</h2>
                           <IndicadorEstadoUnidad enRuta={estaEnRuta} cargando={estaCargando} />
                         </div>
                         <p
@@ -881,7 +934,14 @@ function FlotaContenido() {
                             esOscuro ? 'text-slate-400' : 'text-slate-500'
                           }`}
                         >
-                          {u.tipo || u.marcaModelo || 'Tipo sin especificar'}
+                          {[
+                            marcaUnidad && `Marca: ${marcaUnidad}`,
+                            modeloUnidad && `Modelo: ${modeloUnidad}`,
+                            u.anio && `Año: ${u.anio}`,
+                            u.tipo && `Tipo: ${u.tipo}`,
+                          ]
+                            .filter(Boolean)
+                            .join(' • ') || 'Sin detalles de modelo'}
                         </p>
                         {estaEnRuta && infoOperativa && (
                           <p className="text-[11px] font-semibold text-emerald-400 mt-1 truncate">
@@ -908,10 +968,10 @@ function FlotaContenido() {
                           <img
                             key={idx}
                             src={src}
-                            alt={`${u.nombre} vista ${idx + 1}`}
+                            alt={`${tituloUnidad} vista ${idx + 1}`}
                             onClick={() =>
                               setImagenAmpliada({
-                                titulo: `${u.nombre} — Vista ${idx + 1}`,
+                                titulo: `${tituloUnidad} — Vista ${idx + 1}`,
                                 src,
                               })
                             }
@@ -1105,7 +1165,7 @@ function FlotaContenido() {
                       <div className="flex justify-between gap-2">
                         <span className="text-slate-400">Unidad base:</span>
                         <span className="font-bold">
-                          {unidadBase ? unidadBase.nombre : 'Sin asignar'}
+                          {unidadBase ? obtenerTituloUnidad(unidadBase) : 'Sin asignar'}
                         </span>
                       </div>
                       <div className="flex justify-between gap-2">
@@ -1164,7 +1224,7 @@ function FlotaContenido() {
               <div>
                 <h3 className="font-bold text-base">
                   {unidadEditando
-                    ? `Expediente: ${unidadEditando.nombre}`
+                    ? `Expediente: ${obtenerTituloUnidad(unidadEditando)}`
                     : 'Registrar Nueva Unidad'}
                 </h3>
                 <p className="text-xs text-slate-400">
@@ -1181,18 +1241,45 @@ function FlotaContenido() {
             </div>
 
             <div className="p-5 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-bold mb-1">Nombre de unidad *</label>
+                  <label className="block text-xs font-bold mb-1">Marca *</label>
                   <input
                     type="text"
                     required
-                    value={uNombre}
-                    onChange={(e) => setUNombre(e.target.value)}
-                    placeholder="Ej. Saveiro Camper"
+                    value={uMarca}
+                    onChange={(e) => setUMarca(e.target.value)}
+                    placeholder="Ej. Volkswagen"
                     className={claseCampo}
                   />
                 </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1">Modelo *</label>
+                  <input
+                    type="text"
+                    required
+                    value={uModelo}
+                    onChange={(e) => setUModelo(e.target.value)}
+                    placeholder="Ej. Saveiro"
+                    className={claseCampo}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1">Año *</label>
+                  <input
+                    type="number"
+                    required
+                    min={1980}
+                    max={2035}
+                    value={uAnio}
+                    onChange={(e) => setUAnio(e.target.value)}
+                    placeholder="Ej. 2022"
+                    className={claseCampo}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold mb-1">Placas</label>
                   <input
@@ -1204,22 +1291,12 @@ function FlotaContenido() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold mb-1">Marca y Modelo</label>
-                  <input
-                    type="text"
-                    value={uMarcaModelo}
-                    onChange={(e) => setUMarcaModelo(e.target.value)}
-                    placeholder="Ej. Nissan NP300"
-                    className={claseCampo}
-                  />
-                </div>
-                <div>
                   <label className="block text-xs font-bold mb-1">Tipo / Carrocería</label>
                   <input
                     type="text"
                     value={uTipo}
                     onChange={(e) => setUTipo(e.target.value)}
-                    placeholder="Ej. Caja seca / Refrigerada / Pickup"
+                    placeholder="Ej. Camper / Caja seca / Pickup"
                     className={claseCampo}
                   />
                 </div>
@@ -1318,6 +1395,7 @@ function FlotaContenido() {
                     ] as const
                   ).map(([campo, etiqueta]) => {
                     const imgActual = uFotos[campo];
+                    const tituloVista = [uMarca, uModelo, uAnio].filter(Boolean).join(' ') || 'Unidad';
                     return (
                       <div
                         key={campo}
@@ -1346,7 +1424,7 @@ function FlotaContenido() {
                             onClick={(e) => {
                               e.stopPropagation();
                               setImagenAmpliada({
-                                titulo: `${uNombre || 'Unidad'} — ${etiqueta}`,
+                                titulo: `${tituloVista} — ${etiqueta}`,
                                 src: imgActual,
                               });
                             }}
@@ -1404,7 +1482,7 @@ function FlotaContenido() {
             <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
               <div>
                 <h3 className="font-bold text-base">QR de Unidad</h3>
-                <p className="text-xs text-amber-400 font-semibold">{unidadQr.nombre}</p>
+                <p className="text-xs text-amber-400 font-semibold">{tituloUnidadQr}</p>
               </div>
               <button
                 type="button"
@@ -1419,20 +1497,20 @@ function FlotaContenido() {
               <div className="bg-white p-3 rounded-2xl shadow">
                 <img
                   src={imgQrApi}
-                  alt={`QR ${unidadQr.nombre}`}
+                  alt={`QR ${tituloUnidadQr}`}
                   className="w-56 h-56 object-contain"
                 />
               </div>
 
               <p className="text-xs text-slate-400">
                 Al escanear este QR desde el celular, abrirá directo el Portal del Chofer con{' '}
-                <strong className="text-white">{unidadQr.nombre}</strong> seleccionada.
+                <strong className="text-white">{tituloUnidadQr}</strong> seleccionada.
               </p>
 
               <div className="grid grid-cols-2 gap-2 w-full">
                 <a
                   href={imgQrApi}
-                  download={`QR-${unidadQr.nombre.replace(/\s+/g, '-')}.png`}
+                  download={`QR-${tituloUnidadQr.replace(/\s+/g, '-')}.png`}
                   target="_blank"
                   rel="noreferrer"
                   className="py-2.5 px-3 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white inline-flex items-center justify-center gap-1.5"
@@ -1529,7 +1607,7 @@ function FlotaContenido() {
                     <option value="">-- Sin unidad fija --</option>
                     {unidades.map((u) => (
                       <option key={u.id} value={u.id}>
-                        {u.nombre}
+                        {obtenerTituloUnidad(u)}
                       </option>
                     ))}
                   </select>
