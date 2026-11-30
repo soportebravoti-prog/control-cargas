@@ -1,24 +1,53 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { initializeApp, getApps, cert } from 'firebase-admin/app';
+import { initializeApp, getApps, cert, ServiceAccount } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
 import fs from 'node:fs';
 import path from 'node:path';
 
+function parsearServiceAccount(rawJson: string): ServiceAccount {
+  try {
+    return JSON.parse(rawJson) as ServiceAccount;
+  } catch {
+    // Respaldo por si private_key tiene saltos de línea reales dentro del string JSON
+    const sanitizado = rawJson.replace(/\r?\n/g, '\\n');
+    return JSON.parse(sanitizado) as ServiceAccount;
+  }
+}
+
 function initAdmin() {
   if (!getApps().length) {
     if (process.env.FIREBASE_SERVICE_ACCOUNT_KEY) {
+      const serviceAccount = parsearServiceAccount(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);
       initializeApp({
-        credential: cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_KEY)),
+        credential: cert(serviceAccount),
+      });
+    } else if (
+      process.env.FIREBASE_PROJECT_ID &&
+      process.env.FIREBASE_CLIENT_EMAIL &&
+      process.env.FIREBASE_PRIVATE_KEY
+    ) {
+      initializeApp({
+        credential: cert({
+          projectId: process.env.FIREBASE_PROJECT_ID,
+          clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
+          privateKey: process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, '\n'),
+        }),
       });
     } else {
       const keyPath = path.join(process.cwd(), 'serviceAccountKey.json');
-      const serviceAccount = JSON.parse(fs.readFileSync(keyPath, 'utf8'));
+      if (!fs.existsSync(keyPath)) {
+        throw new Error(
+          'Falta FIREBASE_SERVICE_ACCOUNT_KEY en variables de entorno y no existe serviceAccountKey.json.'
+        );
+      }
+      const serviceAccount = parsearServiceAccount(fs.readFileSync(keyPath, 'utf8'));
       initializeApp({
         credential: cert(serviceAccount),
       });
     }
   }
+
   return {
     authAdmin: getAuth(),
     dbAdmin: getFirestore(),
@@ -27,7 +56,22 @@ function initAdmin() {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
+    let body: {
+      choferId?: string;
+      nombre?: string;
+      correo?: string;
+      password?: string;
+      usarDev?: boolean;
+      rolBase?: string;
+      modulos?: string[];
+    };
+
+    try {
+      body = await req.json();
+    } catch {
+      return NextResponse.json({ error: 'Cuerpo JSON inválido en la petición.' }, { status: 400 });
+    }
+
     const {
       choferId,
       nombre,
@@ -36,15 +80,7 @@ export async function POST(req: NextRequest) {
       usarDev = false,
       rolBase = 'chofer',
       modulos = ['chofer'],
-    } = body as {
-      choferId: string;
-      nombre: string;
-      correo: string;
-      password?: string;
-      usarDev?: boolean;
-      rolBase?: string;
-      modulos?: string[];
-    };
+    } = body;
 
     if (!choferId || !nombre || !correo || !correo.includes('@')) {
       return NextResponse.json(
@@ -78,7 +114,10 @@ export async function POST(req: NextRequest) {
       if (code === 'auth/user-not-found') {
         if (!password) {
           return NextResponse.json(
-            { error: 'Debes asignar una contraseña de al menos 6 caracteres para un usuario nuevo.' },
+            {
+              error:
+                'Debes asignar una contraseña de al menos 6 caracteres para un usuario nuevo.',
+            },
             { status: 400 }
           );
         }
@@ -130,7 +169,8 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ ok: true, uid, correo: correoLimpio, choferId });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Error interno al vincular chofer';
+    const message =
+      error instanceof Error ? error.message : 'Error interno al vincular chofer';
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

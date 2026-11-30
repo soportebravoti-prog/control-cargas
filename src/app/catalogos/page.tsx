@@ -241,9 +241,22 @@ function CatalogosContenido() {
       }),
     });
 
-    const data = await resp.json();
+    const textoResp = await resp.text();
+    let data: { error?: string } = {};
+    if (textoResp) {
+      try {
+        data = JSON.parse(textoResp) as { error?: string };
+      } catch {
+        throw new Error(
+          `Respuesta no JSON del servidor (HTTP ${resp.status}): ${textoResp.slice(0, 120)}`
+        );
+      }
+    }
+
     if (!resp.ok) {
-      throw new Error(data.error || 'No se pudo configurar el acceso del chofer.');
+      throw new Error(
+        data.error || `No se pudo configurar el acceso del chofer (HTTP ${resp.status}).`
+      );
     }
   };
 
