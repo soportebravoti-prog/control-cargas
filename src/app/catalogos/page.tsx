@@ -128,12 +128,16 @@ function CatalogosContenido() {
   // --- Usuarios y Permisos ---
   const [uNombre, setUNombre] = useState('');
   const [uCorreo, setUCorreo] = useState('');
+  const [uPassword, setUPassword] = useState('');
   const [uUidAuth, setUUidAuth] = useState('');
   const [uRolBase, setURolBase] = useState<RolBaseUsuario>('patio');
   const [uModulos, setUModulos] = useState<ModuloApp[]>(['patio']);
   const [uPin, setUPin] = useState('');
   const [uChoferId, setUChoferId] = useState('');
   const [guardandoUsuario, setGuardandoUsuario] = useState(false);
+  const [avisoUsuario, setAvisoUsuario] = useState<{ tipo: 'ok' | 'err'; texto: string } | null>(
+    null
+  );
 
   const [editUsuarioId, setEditUsuarioId] = useState<string | null>(null);
   const [editUModulos, setEditUModulos] = useState<ModuloApp[]>([]);
@@ -218,6 +222,13 @@ function CatalogosContenido() {
     setAvisoChofer({ tipo, texto });
     window.setTimeout(() => {
       setAvisoChofer((prev) => (prev?.texto === texto ? null : prev));
+    }, 5000);
+  };
+
+  const mostrarAvisoUsuario = (tipo: 'ok' | 'err', texto: string) => {
+    setAvisoUsuario({ tipo, texto });
+    window.setTimeout(() => {
+      setAvisoUsuario((prev) => (prev?.texto === texto ? null : prev));
     }, 5000);
   };
 
@@ -450,38 +461,73 @@ function CatalogosContenido() {
   const crearPerfilUsuario = async (e: React.FormEvent) => {
     e.preventDefault();
     const correoLimpio = uCorreo.trim().toLowerCase();
+    const passLimpia = uPassword;
     if (!correoLimpio || guardandoUsuario) return;
 
+    if (passLimpia && passLimpia.length < 6) {
+      mostrarAvisoUsuario('err', 'La contraseña debe tener al menos 6 caracteres.');
+      return;
+    }
+
     setGuardandoUsuario(true);
-    const idDoc = uUidAuth.trim() || correoLimpio;
-    const modulosFinales: ModuloApp[] =
-      uRolBase === 'sistemas'
-        ? ['patio', 'monitor', 'flota', 'chofer', 'catalogos']
-        : uModulos;
+    try {
+      const modulosFinales: ModuloApp[] =
+        uRolBase === 'sistemas'
+          ? ['patio', 'monitor', 'flota', 'chofer', 'catalogos']
+          : uModulos;
 
-    await setDoc(
-      doc(db, coleccionUsuarios(), idDoc),
-      {
-        uid: uUidAuth.trim() || idDoc,
-        nombre: uNombre.trim() || correoLimpio,
-        correo: correoLimpio,
-        rolBase: uRolBase,
-        modulos: modulosFinales,
-        pin: uPin.trim(),
-        choferId: uChoferId || null,
-        activo: true,
-        creadoEn: new Date().toISOString(),
-        actualizadoEn: new Date().toISOString(),
-      },
-      { merge: true }
-    );
+      const resp = await fetch('/api/usuarios', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nombre: uNombre.trim() || correoLimpio,
+          correo: correoLimpio,
+          password: passLimpia || undefined,
+          usarDev: esLocal,
+          rolBase: uRolBase,
+          modulos: modulosFinales,
+          pin: uPin.trim(),
+          choferId: uChoferId || null,
+          uidManual: uUidAuth.trim(),
+        }),
+      });
 
-    setUNombre('');
-    setUCorreo('');
-    setUUidAuth('');
-    setUPin('');
-    setUChoferId('');
-    setGuardandoUsuario(false);
+      const textoResp = await resp.text();
+      let data: { error?: string; correo?: string } = {};
+      if (textoResp) {
+        try {
+          data = JSON.parse(textoResp) as { error?: string; correo?: string };
+        } catch {
+          throw new Error(
+            `Respuesta no JSON del servidor (HTTP ${resp.status}): ${textoResp.slice(0, 120)}`
+          );
+        }
+      }
+
+      if (!resp.ok) {
+        throw new Error(
+          data.error || `No se pudo guardar el usuario (HTTP ${resp.status}).`
+        );
+      }
+
+      setUNombre('');
+      setUCorreo('');
+      setUPassword('');
+      setUUidAuth('');
+      setUPin('');
+      setUChoferId('');
+      mostrarAvisoUsuario(
+        'ok',
+        `Usuario ${data.correo || correoLimpio} guardado con acceso y módulos.`
+      );
+    } catch (err) {
+      mostrarAvisoUsuario(
+        'err',
+        err instanceof Error ? err.message : 'Error al guardar el perfil de usuario.'
+      );
+    } finally {
+      setGuardandoUsuario(false);
+    }
   };
 
   const empezarEditarUsuario = (usr: PerfilUsuario) => {
@@ -1106,6 +1152,18 @@ function CatalogosContenido() {
                 sus módulos (ej. Monitor + Chofer).
               </p>
 
+              {avisoUsuario && (
+                <div
+                  className={`rounded-xl px-3.5 py-2.5 text-xs font-bold border ${
+                    avisoUsuario.tipo === 'ok'
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-rose-50 text-rose-800 border-rose-200'
+                  }`}
+                >
+                  {avisoUsuario.texto}
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-semibold text-slate-600 mb-1">
                   Nombre de usuario / persona
@@ -1119,18 +1177,33 @@ function CatalogosContenido() {
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  Correo electrónico *
-                </label>
-                <input
-                  type="email"
-                  required
-                  placeholder="usuario@empresa.com"
-                  value={uCorreo}
-                  onChange={(e) => setUCorreo(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 p-2.5 text-sm bg-slate-50 outline-none focus:border-sky-500"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Correo electrónico *
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    placeholder="usuario@empresa.com"
+                    value={uCorreo}
+                    onChange={(e) => setUCorreo(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 p-2.5 text-sm bg-slate-50 outline-none focus:border-sky-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Contraseña (mín. 6) *
+                  </label>
+                  <input
+                    type="password"
+                    placeholder="••••••••"
+                    value={uPassword}
+                    onChange={(e) => setUPassword(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 p-2.5 text-sm bg-slate-50 outline-none focus:border-sky-500"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1196,7 +1269,7 @@ function CatalogosContenido() {
                 </label>
                 <input
                   type="text"
-                  placeholder="Si lo dejas vacío, se usa el correo"
+                  placeholder="Si lo dejas vacío, se usa el UID de Auth"
                   value={uUidAuth}
                   onChange={(e) => setUUidAuth(e.target.value)}
                   className="w-full rounded-xl border border-slate-300 p-2.5 text-sm bg-slate-50 outline-none focus:border-sky-500"
