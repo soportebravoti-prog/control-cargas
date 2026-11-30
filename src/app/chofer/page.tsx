@@ -80,6 +80,14 @@ type UnidadExtendida = Unidad & {
   anio?: string | number;
 };
 
+interface InfoUnidadEnRuta {
+  unidadId: string;
+  unidadNombre: string;
+  choferNombre: string;
+  estado: string;
+  destino?: string;
+}
+
 const CLAVE_CHOFER_STORAGE = 'chofer-seleccionado-bravo';
 const CLAVE_UNIDAD_STORAGE = 'unidad-seleccionada-bravo';
 
@@ -251,6 +259,8 @@ function ContenidoChofer() {
     'QR' | 'PATIO' | 'BASE' | 'MANUAL' | null
   >(null);
 
+  const [modalUnidadEnRuta, setModalUnidadEnRuta] = useState<InfoUnidadEnRuta | null>(null);
+
   const aplicoPredeterminadoChoferRef = useRef<string>('');
   const seleccionManualUnidadRef = useRef<boolean>(false);
 
@@ -352,6 +362,15 @@ function ContenidoChofer() {
     window.addEventListener('keydown', alPresionarTecla);
     return () => window.removeEventListener('keydown', alPresionarTecla);
   }, [imagenAmpliada]);
+
+  useEffect(() => {
+    if (!modalUnidadEnRuta) return;
+    const alPresionarTecla = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setModalUnidadEnRuta(null);
+    };
+    window.addEventListener('keydown', alPresionarTecla);
+    return () => window.removeEventListener('keydown', alPresionarTecla);
+  }, [modalUnidadEnRuta]);
 
   useEffect(() => {
     const unsubAuth = onAuthStateChanged(auth, (user) => {
@@ -461,7 +480,6 @@ function ContenidoChofer() {
     return null;
   }, [choferes, perfilActual, usuarioAuth]);
 
-  // Cualquier usuario que tenga chofer vinculado (Didter, William, Manuel, o cualquier chofer) queda fijado a su propio nombre
   const bloquearNombreChofer = useMemo(() => {
     if (!perfilActual) return false;
     return perfilActual.rolBase === 'chofer' || Boolean(choferVinculadoSesion);
@@ -472,6 +490,63 @@ function ContenidoChofer() {
     if (choferVinculadoSesion) return [choferVinculadoSesion];
     return [];
   }, [bloquearNombreChofer, choferes, choferVinculadoSesion]);
+
+  const choferActual = useMemo(
+    () => choferes.find((c) => c.id === choferId) || null,
+    [choferes, choferId]
+  );
+
+  const mapaUnidadesEnRuta = useMemo(() => {
+    const mapa = new Map<string, InfoUnidadEnRuta>();
+
+    for (const cg of cargas) {
+      if (!esCargaAbierta(cg.estado) || !esCargaEnRuta(cg.estado)) continue;
+
+      const nombreChCarga = obtenerChoferDeCarga(cg);
+      const esDelChoferActual =
+        Boolean(choferActual) &&
+        (cg.choferId === choferActual?.id ||
+          coincideNombre(nombreChCarga, choferActual?.nombre));
+
+      if (esDelChoferActual) continue;
+
+      const unidadCoincidente = unidades.find((u) => cargaPerteneceAUnidadExacta(cg, u));
+      const claveUnidad =
+        unidadCoincidente?.id || cg.unidadId || normalizarTexto(obtenerUnidadDeCarga(cg));
+      if (!claveUnidad) continue;
+
+      const info: InfoUnidadEnRuta = {
+        unidadId: unidadCoincidente?.id || cg.unidadId || claveUnidad,
+        unidadNombre:
+          unidadCoincidente?.nombre || obtenerUnidadDeCarga(cg) || 'Unidad',
+        choferNombre: nombreChCarga || 'Otro chofer',
+        estado: cg.estado || 'EN_RUTA',
+        destino: cg.destino,
+      };
+
+      mapa.set(claveUnidad, info);
+      if (unidadCoincidente?.id) {
+        mapa.set(unidadCoincidente.id, info);
+      }
+      const nombreNorm = normalizarTexto(obtenerUnidadDeCarga(cg));
+      if (nombreNorm) {
+        mapa.set(nombreNorm, info);
+      }
+    }
+
+    return mapa;
+  }, [cargas, unidades, choferActual]);
+
+  const obtenerInfoUnidadEnRuta = useCallback(
+    (unidadObj: UnidadExtendida): InfoUnidadEnRuta | null => {
+      return (
+        mapaUnidadesEnRuta.get(unidadObj.id) ||
+        mapaUnidadesEnRuta.get(normalizarTexto(unidadObj.nombre)) ||
+        null
+      );
+    },
+    [mapaUnidadesEnRuta]
+  );
 
   const resolverUnidadParaChofer = useCallback(
     (
@@ -664,21 +739,35 @@ function ContenidoChofer() {
 
   const handleSeleccionarUnidad = useCallback(
     (nuevaUnidadId: string, origen: 'QR' | 'MANUAL' = 'MANUAL') => {
-      seleccionManualUnidadRef.current = Boolean(nuevaUnidadId);
-      setUnidadId(nuevaUnidadId);
-      setOrigenAsignacion(nuevaUnidadId ? origen : null);
-      setCambiandoUnidad(false);
-      setJornadaCerradaInfo(null);
-      setForzarRevisionSalida(false);
-
       if (!nuevaUnidadId) {
+        seleccionManualUnidadRef.current = false;
+        setUnidadId('');
+        setOrigenAsignacion(null);
+        setCambiandoUnidad(false);
+        setJornadaCerradaInfo(null);
+        setForzarRevisionSalida(false);
         window.localStorage.removeItem(CLAVE_UNIDAD_STORAGE);
         return;
       }
 
+      const unidadObj = unidades.find((u) => u.id === nuevaUnidadId);
+      if (unidadObj) {
+        const ocupadaEnRuta = obtenerInfoUnidadEnRuta(unidadObj);
+        if (ocupadaEnRuta) {
+          setModalUnidadEnRuta(ocupadaEnRuta);
+          return;
+        }
+      }
+
+      seleccionManualUnidadRef.current = true;
+      setUnidadId(nuevaUnidadId);
+      setOrigenAsignacion(origen);
+      setCambiandoUnidad(false);
+      setJornadaCerradaInfo(null);
+      setForzarRevisionSalida(false);
+
       window.localStorage.setItem(CLAVE_UNIDAD_STORAGE, nuevaUnidadId);
 
-      // Solo auto-cambia el chofer si el usuario logueado NO está fijado a su propia cuenta
       if (!bloquearNombreChofer) {
         const chDetectado = resolverChoferParaUnidad(
           nuevaUnidadId,
@@ -693,12 +782,14 @@ function ContenidoChofer() {
         }
       }
     },
-    [choferes, unidades, cargas, bloquearNombreChofer, resolverChoferParaUnidad]
-  );
-
-  const choferActual = useMemo(
-    () => choferes.find((c) => c.id === choferId) || null,
-    [choferes, choferId]
+    [
+      unidades,
+      obtenerInfoUnidadEnRuta,
+      choferes,
+      cargas,
+      bloquearNombreChofer,
+      resolverChoferParaUnidad,
+    ]
   );
 
   const unidadActual = useMemo(
@@ -746,8 +837,13 @@ function ContenidoChofer() {
               const existe = unidades.find((u) => u.id === idDetectado);
               if (existe) {
                 controls.stop();
-                handleSeleccionarUnidad(existe.id, 'QR');
                 setEscanerAbierto(false);
+                const ocupada = obtenerInfoUnidadEnRuta(existe);
+                if (ocupada) {
+                  setModalUnidadEnRuta(ocupada);
+                  return;
+                }
+                handleSeleccionarUnidad(existe.id, 'QR');
                 mostrarAviso(`QR escaneado: ${existe.nombre}`);
               }
             }
@@ -778,7 +874,13 @@ function ContenidoChofer() {
       controlsRef.current?.stop();
       controlsRef.current = null;
     };
-  }, [escanerAbierto, unidades, handleSeleccionarUnidad, mostrarAviso]);
+  }, [
+    escanerAbierto,
+    unidades,
+    obtenerInfoUnidadEnRuta,
+    handleSeleccionarUnidad,
+    mostrarAviso,
+  ]);
 
   const handleLeerQrDesdeFoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -791,8 +893,13 @@ function ContenidoChofer() {
       const existe = unidades.find((u) => u.id === idDetectado);
       if (existe) {
         controlsRef.current?.stop();
-        handleSeleccionarUnidad(existe.id, 'QR');
         setEscanerAbierto(false);
+        const ocupada = obtenerInfoUnidadEnRuta(existe);
+        if (ocupada) {
+          setModalUnidadEnRuta(ocupada);
+          return;
+        }
+        handleSeleccionarUnidad(existe.id, 'QR');
         mostrarAviso(`QR detectado: ${existe.nombre}`);
       } else {
         setErrorEscaner('El QR leído no corresponde a una unidad activa.');
@@ -805,7 +912,6 @@ function ContenidoChofer() {
     }
   };
 
-  // Solo muestra cargas abiertas que correspondan al chofer logueado (y a la unidad seleccionada si tiene)
   const cargasActivasVisibles = useMemo(() => {
     const abiertas = cargas.filter((cg) => esCargaAbierta(cg.estado));
     if (!choferActual && !unidadActual) return [];
@@ -831,58 +937,87 @@ function ContenidoChofer() {
     );
   }, [cargas, choferActual, unidadActual]);
 
-  const registrarRevisionObligatoriaSiFalta = async (): Promise<boolean> => {
+  // Acción independiente: guarda únicamente la revisión de niveles/kilometraje
+  const guardarSoloRevision = async () => {
+    if (ocupado) return;
     if (!choferActual) {
       mostrarError('Tu usuario aún no tiene un chofer vinculado.');
-      return false;
+      return;
     }
     if (!unidadActual) {
       mostrarError('Escanea o selecciona la unidad arriba.');
-      return false;
+      return;
     }
-    if (salidaEnviadaHoy) return true;
 
     const kmNum = kilometrajeSalida ? Number(kilometrajeSalida) : null;
     if (!kmNum || kmNum <= 0) {
-      mostrarError('Ingresa el kilometraje inicial de la unidad antes de salir a ruta.');
-      return false;
+      mostrarError('Ingresa el kilometraje inicial de la unidad para guardar la revisión.');
+      return;
     }
 
-    await addDoc(collection(db, coleccion('reportes_flota')), {
-      tipo: 'REVISION_SALIDA',
-      tipoReporte: 'REVISION_SALIDA',
-      unidadId: unidadActual.id,
-      unidadNombre: unidadActual.nombre,
-      unidadModelo: obtenerDetalleModeloUnidad(unidadActual),
-      choferId: choferActual.id,
-      choferNombre: choferActual.nombre,
-      nivelCombustible: nivelCombustibleSalida,
-      aceite,
-      anticongelante,
-      llantas,
-      limpieza: limpiezaSalida,
-      kilometraje: kmNum,
-      observaciones: observacionesSalida.trim(),
-      fechaIso: obtenerFechaHoyIso(),
-      fechaOperacion: obtenerFechaHoyIso(),
-      horaTexto: obtenerHoraActualTexto(),
-      creadoEn: new Date().toISOString(),
-    });
-
-    setKmInicialHoy(kmNum);
-    setForzarRevisionSalida(false);
-    setObservacionesSalida('');
-    return true;
-  };
-
-  const revisarYIniciarRutaSinRemision = async () => {
-    if (ocupado) return;
     try {
       setOcupado(true);
+      await addDoc(collection(db, coleccion('reportes_flota')), {
+        tipo: 'REVISION_SALIDA',
+        tipoReporte: 'REVISION_SALIDA',
+        unidadId: unidadActual.id,
+        unidadNombre: unidadActual.nombre,
+        unidadModelo: obtenerDetalleModeloUnidad(unidadActual),
+        choferId: choferActual.id,
+        choferNombre: choferActual.nombre,
+        nivelCombustible: nivelCombustibleSalida,
+        aceite,
+        anticongelante,
+        llantas,
+        limpieza: limpiezaSalida,
+        kilometraje: kmNum,
+        observaciones: observacionesSalida.trim(),
+        fechaIso: obtenerFechaHoyIso(),
+        fechaOperacion: obtenerFechaHoyIso(),
+        horaTexto: obtenerHoraActualTexto(),
+        creadoEn: new Date().toISOString(),
+      });
 
-      const okRevision = await registrarRevisionObligatoriaSiFalta();
-      if (!okRevision || !unidadActual) return;
+      setKmInicialHoy(kmNum);
+      setForzarRevisionSalida(false);
+      setObservacionesSalida('');
+      mostrarAviso(`Revisión guardada para ${unidadActual.nombre}.`);
+    } catch (err) {
+      mostrarError(
+        `No se pudo guardar la revisión: ${err instanceof Error ? err.message : 'Error desconocido'}`
+      );
+    } finally {
+      setOcupado(false);
+    }
+  };
 
+  // Acción independiente: inicia ruta sin remisión (requiere que la revisión de hoy ya esté guardada)
+  const iniciarRutaSinRemision = async () => {
+    if (ocupado) return;
+    if (!choferActual) {
+      mostrarError('Tu usuario aún no tiene un chofer vinculado.');
+      return;
+    }
+    if (!unidadActual) {
+      mostrarError('Escanea o selecciona la unidad arriba.');
+      return;
+    }
+
+    const ocupada = obtenerInfoUnidadEnRuta(unidadActual);
+    if (ocupada) {
+      setModalUnidadEnRuta(ocupada);
+      return;
+    }
+
+    if (!salidaEnviadaHoy) {
+      mostrarError(
+        'Primero completa y guarda la revisión de niveles y kilometraje antes de iniciar ruta.'
+      );
+      return;
+    }
+
+    try {
+      setOcupado(true);
       const fechaHoy = obtenerFechaHoyIso();
       const ahoraIso = new Date().toISOString();
       const modeloUnidad = obtenerDetalleModeloUnidad(unidadActual);
@@ -899,19 +1034,25 @@ function ContenidoChofer() {
 
       if (cargaAbiertaUnidad) {
         if (esCargaEnRuta(cargaAbiertaUnidad.estado)) {
-          mostrarError(`${unidadActual.nombre} ya tiene una ruta activa en curso.`);
+          setModalUnidadEnRuta({
+            unidadId: unidadActual.id,
+            unidadNombre: unidadActual.nombre,
+            choferNombre: obtenerChoferDeCarga(cargaAbiertaUnidad) || 'Otro chofer',
+            estado: cargaAbiertaUnidad.estado || 'EN_RUTA',
+            destino: cargaAbiertaUnidad.destino,
+          });
           return;
         }
         await updateDoc(doc(db, coleccion('cargas'), cargaAbiertaUnidad.id), {
           unidadId: unidadActual.id,
           unidadModelo: modeloUnidad,
-          choferId: choferActual?.id || cargaAbiertaUnidad.choferId || null,
+          choferId: choferActual.id,
           fechaOperacion: fechaHoy,
           estado: 'EN_RUTA',
           horaSalida: ahoraIso,
         });
         reproducirSonidoChofer('SALIDA');
-        mostrarAviso(`Revisión lista y ruta iniciada para ${unidadActual.nombre}.`);
+        mostrarAviso(`Ruta iniciada para ${unidadActual.nombre}.`);
         return;
       }
 
@@ -927,9 +1068,9 @@ function ContenidoChofer() {
         unidadNombre: unidadActual.nombre,
         unidadModelo: modeloUnidad,
         unidad: unidadActual.nombre,
-        choferId: choferActual?.id || null,
-        choferNombre: choferActual?.nombre || 'Operador en ruta',
-        chofer: choferActual?.nombre || 'Operador en ruta',
+        choferId: choferActual.id,
+        choferNombre: choferActual.nombre,
+        chofer: choferActual.nombre,
         destino: destinoSinRemision.trim() || 'Ruta sin remisiones',
         remisiones: [],
         vuelta: vueltasHoyUnidad + 1,
@@ -943,9 +1084,7 @@ function ContenidoChofer() {
 
       reproducirSonidoChofer('SALIDA');
       setDestinoSinRemision('');
-      mostrarAviso(
-        `Revisión guardada y ruta iniciada para ${unidadActual.nombre} (sin remisiones).`
-      );
+      mostrarAviso(`Ruta iniciada para ${unidadActual.nombre} (sin remisiones).`);
     } catch (err) {
       mostrarError(
         `No se pudo iniciar la ruta: ${err instanceof Error ? err.message : 'Error desconocido'}`
@@ -955,14 +1094,26 @@ function ContenidoChofer() {
     }
   };
 
-  const revisarYIniciarRuta = async (carga: CargaDoc) => {
+  // Acción independiente: inicia una carga existente (requiere que la revisión de hoy ya esté guardada)
+  const iniciarRutaExistente = async (carga: CargaDoc) => {
     if (ocupado) return;
+    if (unidadActual) {
+      const ocupada = obtenerInfoUnidadEnRuta(unidadActual);
+      if (ocupada) {
+        setModalUnidadEnRuta(ocupada);
+        return;
+      }
+    }
+
+    if (!salidaEnviadaHoy) {
+      mostrarError(
+        'Primero completa y guarda la revisión de niveles y kilometraje antes de iniciar ruta.'
+      );
+      return;
+    }
+
     try {
       setOcupado(true);
-
-      const okRevision = await registrarRevisionObligatoriaSiFalta();
-      if (!okRevision) return;
-
       await updateDoc(doc(db, coleccion('cargas'), carga.id), {
         ...(unidadActual
           ? {
@@ -977,7 +1128,7 @@ function ContenidoChofer() {
       });
       reproducirSonidoChofer('SALIDA');
       mostrarAviso(
-        `Revisión confirmada y ruta iniciada para ${obtenerUnidadDeCarga(carga) || 'la unidad'}.`
+        `Ruta iniciada para ${obtenerUnidadDeCarga(carga) || 'la unidad'}.`
       );
     } catch (err) {
       mostrarError(
@@ -990,6 +1141,13 @@ function ContenidoChofer() {
 
   const finalizarRuta = async (carga: CargaDoc) => {
     if (ocupado) return;
+    if (!salidaEnviadaHoy) {
+      mostrarError(
+        'Primero completa y guarda la revisión de niveles y kilometraje.'
+      );
+      return;
+    }
+
     try {
       setOcupado(true);
       await updateDoc(doc(db, coleccion('cargas'), carga.id), {
@@ -1191,7 +1349,7 @@ function ContenidoChofer() {
     </div>
   );
 
-  const renderChecklistSalidaObligatorio = () => {
+  const renderBloqueRevision = () => {
     if (salidaEnviadaHoy) {
       return (
         <div
@@ -1234,10 +1392,10 @@ function ContenidoChofer() {
             <Wrench className="w-4 h-4 text-amber-500 shrink-0" />
             <div>
               <p className="text-xs font-extrabold uppercase tracking-wide text-amber-500">
-                Paso obligatorio antes de salir
+                Revisión de niveles y unidad
               </p>
               <p className={`text-[11px] ${esOscuro ? 'text-slate-400' : 'text-slate-600'}`}>
-                Revisa combustible, niveles, llantas y kilometraje para habilitar la salida
+                Revisa combustible, niveles, llantas y kilometraje antes de salir
               </p>
             </div>
           </div>
@@ -1306,6 +1464,16 @@ function ContenidoChofer() {
             />
           </div>
         </div>
+
+        <button
+          type="button"
+          disabled={ocupado || !unidadActual || !choferActual}
+          onClick={guardarSoloRevision}
+          className="w-full py-3 px-4 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow transition"
+        >
+          <Wrench className="w-4 h-4" />
+          <span>{ocupado ? 'Guardando revisión...' : 'Guardar Revisión de Niveles'}</span>
+        </button>
       </div>
     );
   };
@@ -1359,7 +1527,6 @@ function ContenidoChofer() {
 
       <main className="max-w-3xl mx-auto p-4 space-y-4">
         <section className={`border rounded-2xl p-4 space-y-4 ${claseTarjeta}`}>
-          {/* Bloque Chofer: siempre fijado al usuario logueado si tiene chofer vinculado */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <label
@@ -1433,7 +1600,6 @@ function ContenidoChofer() {
             )}
           </div>
 
-          {/* Bloque Unidad: el chofer siempre puede elegir unidad o escanear QR */}
           <div
             className={`pt-3 border-t space-y-2.5 ${
               esOscuro ? 'border-slate-800' : 'border-slate-200'
@@ -1518,11 +1684,13 @@ function ContenidoChofer() {
                 <option value="">-- Escanea QR o elige tu unidad --</option>
                 {unidades.map((u) => {
                   const detalleModelo = obtenerDetalleModeloUnidad(u);
+                  const ocupada = Boolean(obtenerInfoUnidadEnRuta(u));
                   return (
                     <option key={u.id} value={u.id}>
                       {u.nombre}
                       {detalleModelo ? ` — ${detalleModelo}` : ''}
                       {u.placas ? ` (${u.placas})` : ''}
+                      {ocupada ? ' — EN RUTA' : ''}
                     </option>
                   );
                 })}
@@ -1598,7 +1766,7 @@ function ContenidoChofer() {
                 <div className="flex items-center gap-2">
                   <Route className="w-4 h-4 text-emerald-400 shrink-0" />
                   <p className="font-bold text-sm">
-                    Salida sin remisiones —{' '}
+                    Revisión y salida —{' '}
                     {unidadActual
                       ? `${unidadActual.nombre}${
                           detalleModeloActual ? ` (${detalleModeloActual})` : ''
@@ -1607,11 +1775,11 @@ function ContenidoChofer() {
                   </p>
                 </div>
 
-                {renderChecklistSalidaObligatorio()}
+                {renderBloqueRevision()}
 
-                <div className="space-y-2.5">
+                <div className="pt-2 border-t border-slate-800/40 space-y-2.5">
                   <label className="block text-xs font-bold">
-                    Destino o motivo de salida (opcional)
+                    Destino o motivo de salida sin remisión (opcional)
                   </label>
                   <input
                     type="text"
@@ -1624,15 +1792,11 @@ function ContenidoChofer() {
                   <button
                     type="button"
                     disabled={ocupado || !unidadActual || !choferActual}
-                    onClick={revisarYIniciarRutaSinRemision}
+                    onClick={iniciarRutaSinRemision}
                     className="w-full py-3.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow transition"
                   >
                     <Play className="w-5 h-5 fill-current" />
-                    <span>
-                      {salidaEnviadaHoy
-                        ? 'Iniciar Ruta sin Remisión'
-                        : 'Confirmar Revisión e Iniciar Ruta'}
-                    </span>
+                    <span>Iniciar Ruta sin Remisión</span>
                   </button>
                 </div>
               </div>
@@ -1709,22 +1873,18 @@ function ContenidoChofer() {
                       </p>
                     </div>
 
-                    {!enRuta && renderChecklistSalidaObligatorio()}
+                    {renderBloqueRevision()}
 
                     <div className="pt-1">
                       {!enRuta ? (
                         <button
                           type="button"
                           disabled={ocupado}
-                          onClick={() => revisarYIniciarRuta(cg)}
+                          onClick={() => iniciarRutaExistente(cg)}
                           className="w-full py-3.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow transition"
                         >
                           <Play className="w-5 h-5 fill-current" />
-                          <span>
-                            {salidaEnviadaHoy
-                              ? 'Iniciar Ruta'
-                              : 'Confirmar Revisión e Iniciar Ruta'}
-                          </span>
+                          <span>Iniciar Ruta</span>
                         </button>
                       ) : (
                         <button
@@ -2037,6 +2197,67 @@ function ContenidoChofer() {
           </section>
         )}
       </main>
+
+      {modalUnidadEnRuta && (
+        <div
+          onClick={() => setModalUnidadEnRuta(null)}
+          className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-slate-900 border border-rose-500/50 rounded-2xl max-w-md w-full overflow-hidden shadow-2xl text-white"
+          >
+            <div className="px-4 py-3.5 bg-rose-950/60 border-b border-rose-500/30 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0" />
+                <span className="text-sm font-extrabold text-rose-200">
+                  Unidad no disponible — En ruta
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalUnidadEnRuta(null)}
+                className="text-slate-400 hover:text-white p-1 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 text-sm">
+              <p className="text-slate-200 leading-relaxed">
+                No puedes seleccionar{' '}
+                <strong className="text-white">{modalUnidadEnRuta.unidadNombre}</strong> porque
+                actualmente <strong className="text-rose-300">está en ruta</strong>.
+              </p>
+
+              <div className="rounded-xl bg-slate-950 border border-slate-800 p-3 space-y-1 text-xs text-slate-300">
+                <p>
+                  <span className="text-slate-400">Operador actual:</span>{' '}
+                  <strong className="text-white">{modalUnidadEnRuta.choferNombre}</strong>
+                </p>
+                <p>
+                  <span className="text-slate-400">Estado:</span>{' '}
+                  <strong className="text-amber-300">{modalUnidadEnRuta.estado}</strong>
+                </p>
+                {modalUnidadEnRuta.destino && (
+                  <p>
+                    <span className="text-slate-400">Destino:</span>{' '}
+                    <strong className="text-white">{modalUnidadEnRuta.destino}</strong>
+                  </p>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setModalUnidadEnRuta(null)}
+                className="w-full py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-sm transition"
+              >
+                Entendido
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {escanerAbierto && (
         <div

@@ -33,6 +33,7 @@ import {
   Flag,
   Truck,
   RotateCcw,
+  Wrench,
 } from 'lucide-react';
 
 type UnidadExtendida = Unidad & {
@@ -50,6 +51,14 @@ type CargaExtendida = Carga & {
   unidadId?: string;
   unidadModelo?: string;
 };
+
+interface RecordatorioNivelesToast {
+  unidadNombre: string;
+  choferNombre: string;
+}
+
+const MENSAJE_RECORDATORIO_NIVELES =
+  'Recuerda al chofer checar los niveles y condiciones de su unidad';
 
 function normalizar(txt?: string): string {
   return (txt || '')
@@ -125,6 +134,10 @@ function PatioContenido() {
   const [nuevoDestino, setNuevoDestino] = useState('');
   const [loading, setLoading] = useState(false);
 
+  const [recordatorioNiveles, setRecordatorioNiveles] =
+    useState<RecordatorioNivelesToast | null>(null);
+  const timerRecordatorioRef = useRef<number | null>(null);
+
   const [cargaEnRutaPorFinalizar, setCargaEnRutaPorFinalizar] = useState<CargaExtendida | null>(
     null
   );
@@ -143,11 +156,17 @@ function PatioContenido() {
   const audioFinalizadoRef = useRef<HTMLAudioElement | null>(null);
   const estadosPreviosRef = useRef<Record<string, Carga['estado']>>({});
   const cargaInicialRef = useRef<boolean>(true);
+  const omitirSiguienteTonoRef = useRef<boolean>(false);
 
   useEffect(() => {
     audioCargandoRef.current = new Audio('/sonido-cargando.mp3');
     audioSalidaRef.current = new Audio('/sonido-salida.mp3');
     audioFinalizadoRef.current = new Audio('/sonido-finalizado.mp3');
+    return () => {
+      if (timerRecordatorioRef.current) {
+        window.clearTimeout(timerRecordatorioRef.current);
+      }
+    };
   }, []);
 
   const desbloquearAudios = () => {
@@ -190,6 +209,38 @@ function PatioContenido() {
       respaldo.volume = 1;
       respaldo.play().catch(() => {});
     });
+  };
+
+  const dispararNotificacionNiveles = (
+    nombreUnidad: string,
+    nombreChofer: string
+  ) => {
+    reproducirTono('CARGANDO');
+
+    try {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+        const locucion = new SpeechSynthesisUtterance(MENSAJE_RECORDATORIO_NIVELES);
+        locucion.lang = 'es-MX';
+        locucion.rate = 1;
+        locucion.pitch = 1;
+        window.speechSynthesis.speak(locucion);
+      }
+    } catch {
+      // Si el navegador no soporta síntesis de voz, continúa con el tono y aviso visual
+    }
+
+    setRecordatorioNiveles({
+      unidadNombre: nombreUnidad,
+      choferNombre: nombreChofer,
+    });
+
+    if (timerRecordatorioRef.current) {
+      window.clearTimeout(timerRecordatorioRef.current);
+    }
+    timerRecordatorioRef.current = window.setTimeout(() => {
+      setRecordatorioNiveles(null);
+    }, 6500);
   };
 
   useEffect(() => {
@@ -267,7 +318,9 @@ function PatioContenido() {
           estadosPreviosRef.current = siguienteMapa;
         }
 
-        if (huboFinalizacion) {
+        if (omitirSiguienteTonoRef.current) {
+          omitirSiguienteTonoRef.current = false;
+        } else if (huboFinalizacion) {
           reproducirTono('FINALIZADA');
         } else if (huboNuevaSalida) {
           reproducirTono('SALIDA');
@@ -384,6 +437,7 @@ function PatioContenido() {
       : remisiones;
 
     setLoading(true);
+    omitirSiguienteTonoRef.current = true;
     await addDoc(collection(db, coleccion('cargas')), {
       unidadId: unidad.id,
       unidadNombre: unidad.nombre,
@@ -399,6 +453,8 @@ function PatioContenido() {
       horaRegreso: null,
       fechaOperacion: hoy,
     });
+
+    dispararNotificacionNiveles(unidad.nombre, chofer.nombre);
 
     setUnidadId('');
     setChoferId('');
@@ -625,7 +681,7 @@ function PatioContenido() {
                       {!modeloUnidadSeleccionada && (
                         <span className="text-amber-700">
                           {' '}
-                          - (Sin modelo capturado en Control de Flota)
+                          — (Sin modelo capturado en Control de Flota)
                         </span>
                       )}
                     </p>
@@ -1074,7 +1130,7 @@ function PatioContenido() {
                               {modeloUnidad ? ` — ${modeloUnidad}` : ''}
                             </span>{' '}
                             <span className="text-xs text-slate-500">
-                              - Vuelta #{carga.vuelta || 1} • {carga.choferNombre}
+                              — Vuelta #{carga.vuelta || 1} • {carga.choferNombre}
                             </span>
                             <div className="text-xs text-slate-600">
                               Ruta / Destino: {carga.destino}
@@ -1161,7 +1217,7 @@ function PatioContenido() {
                               {modeloUnidad ? ` — ${modeloUnidad}` : ''}
                             </span>{' '}
                             <span className="text-xs text-slate-500">
-                              - Vuelta #{carga.vuelta || 1} • {carga.choferNombre}
+                              — Vuelta #{carga.vuelta || 1} • {carga.choferNombre}
                             </span>
                             <div className="text-xs text-slate-600">Destino: {carga.destino}</div>
                           </div>
@@ -1208,6 +1264,25 @@ function PatioContenido() {
         </aside>
       </div>
 
+      {/* Recuadro flotante compacto sin botón de cerrar ni bloqueo de pantalla */}
+      {recordatorioNiveles && (
+        <div className="fixed bottom-4 right-4 z-40 max-w-sm w-[calc(100vw-2rem)] pointer-events-none">
+          <div className="bg-slate-900/95 text-white border border-amber-400/70 rounded-2xl shadow-2xl px-4 py-3 flex items-start gap-3">
+            <div className="bg-amber-500/20 text-amber-300 p-2 rounded-xl shrink-0 mt-0.5">
+              <Wrench className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-extrabold text-amber-300 leading-snug">
+                {MENSAJE_RECORDATORIO_NIVELES}
+              </p>
+              <p className="text-[11px] text-slate-300 mt-0.5 truncate">
+                {recordatorioNiveles.unidadNombre} • {recordatorioNiveles.choferNombre}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
       {cargaEnRutaPorFinalizar && (
         <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-[2px] flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full shadow-2xl overflow-hidden">
@@ -1222,7 +1297,7 @@ function PatioContenido() {
                   {resolverModeloDeCarga(cargaEnRutaPorFinalizar)
                     ? ` — ${resolverModeloDeCarga(cargaEnRutaPorFinalizar)}`
                     : ''}{' '}
-                  - Vuelta #{cargaEnRutaPorFinalizar.vuelta || 1}
+                  — Vuelta #{cargaEnRutaPorFinalizar.vuelta || 1}
                 </p>
               </div>
             </div>
@@ -1289,7 +1364,7 @@ function PatioContenido() {
                     {resolverModeloDeCarga(cargaACancelar)
                       ? ` — ${resolverModeloDeCarga(cargaACancelar)}`
                       : ''}{' '}
-                    - Vuelta #{cargaACancelar.vuelta || 1}
+                    — Vuelta #{cargaACancelar.vuelta || 1}
                   </p>
                 </div>
               </div>
