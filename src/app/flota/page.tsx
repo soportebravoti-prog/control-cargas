@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { db, coleccion, Unidad, Chofer } from '@/lib/firebase';
+import { db, coleccion, coleccionUsuarios, Unidad, Chofer } from '@/lib/firebase';
 import { BotonTema, useTemaApp } from '@/components/BotonTema';
 import { IndicadorEstadoUnidad } from '@/components/IndicadorEstadoUnidad';
 import { IndicadorEstadoChofer } from '@/components/IndicadorEstadoChofer';
@@ -55,6 +55,7 @@ type UnidadExt = Unidad & {
 };
 
 type ChoferExt = Chofer & {
+  correo?: string;
   licenciaNumero?: string;
   licenciaTipo?: string;
   licenciaVence?: string | null;
@@ -86,10 +87,7 @@ function normalizarTexto(txt?: string | null): string {
     .toLowerCase();
 }
 
-function coincideChoferEstricto(
-  cg: CargaEstadoDoc,
-  ch: ChoferExt
-): boolean {
+function coincideChoferEstricto(cg: CargaEstadoDoc, ch: ChoferExt): boolean {
   if (cg.choferId) {
     return cg.choferId === ch.id;
   }
@@ -114,8 +112,7 @@ function cargaCorrespondeAUnidad(
   }
 
   const hayDuplicadosConEseNombre =
-    todasLasUnidades.filter((item) => normalizarTexto(item.nombre) === nombreUnidad)
-      .length > 1;
+    todasLasUnidades.filter((item) => normalizarTexto(item.nombre) === nombreUnidad).length > 1;
 
   if (hayDuplicadosConEseNombre) {
     return false;
@@ -223,8 +220,10 @@ function FlotaContenido() {
 
   const [unidades, setUnidades] = useState<UnidadExt[]>([]);
   const [choferes, setChoferes] = useState<ChoferExt[]>([]);
+  const [correosPorChoferId, setCorreosPorChoferId] = useState<Record<string, string>>({});
   const [cargasOperativas, setCargasOperativas] = useState<CargaEstadoDoc[]>([]);
   const [hoyIso, setHoyIso] = useState<string>('');
+  const [esLocal, setEsLocal] = useState<boolean>(false);
   const [tab, setTab] = useState<'unidades' | 'choferes'>('unidades');
   const [originUrl, setOriginUrl] = useState<string>('');
 
@@ -255,6 +254,8 @@ function FlotaContenido() {
   const [modalChoferAbierto, setModalChoferAbierto] = useState(false);
   const [choferEditando, setChoferEditando] = useState<ChoferExt | null>(null);
   const [cNombre, setCNombre] = useState('');
+  const [cCorreo, setCCorreo] = useState('');
+  const [cPassword, setCPassword] = useState('');
   const [cTelefono, setCTelefono] = useState('');
   const [cUnidadAsignadaId, setCUnidadAsignadaId] = useState('');
   const [cLicenciaNumero, setCLicenciaNumero] = useState('');
@@ -278,10 +279,13 @@ function FlotaContenido() {
   useEffect(() => {
     setOriginUrl(window.location.origin);
     setHoyIso(new Date().toLocaleDateString('en-CA'));
+    const host = window.location.hostname;
+    setEsLocal(host === 'localhost' || host === '127.0.0.1');
 
     const qU = query(collection(db, coleccion('unidades')), where('activo', '==', true));
     const qC = query(collection(db, coleccion('choferes')), where('activo', '==', true));
     const qCr = collection(db, coleccion('cargas'));
+    const qUsr = collection(db, coleccionUsuarios());
 
     const unsubU = onSnapshot(qU, (snap) => {
       const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as UnidadExt));
@@ -300,10 +304,22 @@ function FlotaContenido() {
       setCargasOperativas(list);
     });
 
+    const unsubUsr = onSnapshot(qUsr, (snap) => {
+      const mapa: Record<string, string> = {};
+      snap.docs.forEach((d) => {
+        const data = d.data() as { choferId?: string | null; correo?: string };
+        if (data.choferId && data.correo) {
+          mapa[data.choferId] = data.correo.trim().toLowerCase();
+        }
+      });
+      setCorreosPorChoferId(mapa);
+    });
+
     return () => {
       unsubU();
       unsubC();
       unsubCr();
+      unsubUsr();
     };
   }, []);
 
@@ -322,9 +338,7 @@ function FlotaContenido() {
     >();
 
     unidades.forEach((u) => {
-      const cargaActiva = cargasHoyActivas.find((cg) =>
-        cargaCorrespondeAUnidad(cg, u, unidades)
-      );
+      const cargaActiva = cargasHoyActivas.find((cg) => cargaCorrespondeAUnidad(cg, u, unidades));
       if (!cargaActiva) {
         mapa.set(u.id, { enRuta: false, cargando: false });
         return;
@@ -350,9 +364,7 @@ function FlotaContenido() {
     >();
 
     choferes.forEach((ch) => {
-      const cargasDelChofer = cargasHoyActivas.filter((cg) =>
-        coincideChoferEstricto(cg, ch)
-      );
+      const cargasDelChofer = cargasHoyActivas.filter((cg) => coincideChoferEstricto(cg, ch));
 
       if (cargasDelChofer.length === 0) return;
 
@@ -373,9 +385,8 @@ function FlotaContenido() {
           : '';
 
       const detalle =
-        [unidadTxt, destinoTxt ? `Destino: ${destinoTxt}` : '']
-          .filter(Boolean)
-          .join(' • ') + avisoDoble;
+        [unidadTxt, destinoTxt ? `Destino: ${destinoTxt}` : ''].filter(Boolean).join(' • ') +
+        avisoDoble;
 
       mapa.set(ch.id, {
         ocupado: true,
@@ -391,13 +402,7 @@ function FlotaContenido() {
     const tieneFotosBase = Boolean(
       u.fotos?.frente && u.fotos?.trasera && (u.fotos?.costadoIzq || u.fotos?.costadoDer)
     );
-    return (
-      !u.placas ||
-      !u.serie ||
-      !u.seguroVence ||
-      !u.tarjetaVence ||
-      !tieneFotosBase
-    );
+    return !u.placas || !u.serie || !u.seguroVence || !u.tarjetaVence || !tieneFotosBase;
   };
 
   const choferEstaIncompleto = (c: ChoferExt): boolean => {
@@ -538,6 +543,8 @@ function FlotaContenido() {
     if (c) {
       setChoferEditando(c);
       setCNombre(c.nombre || '');
+      setCCorreo(c.correo || correosPorChoferId[c.id] || '');
+      setCPassword('');
       setCTelefono(c.telefono || '');
       setCUnidadAsignadaId(c.unidadAsignadaId || '');
       setCLicenciaNumero(c.licenciaNumero || '');
@@ -550,6 +557,8 @@ function FlotaContenido() {
     } else {
       setChoferEditando(null);
       setCNombre('');
+      setCCorreo('');
+      setCPassword('');
       setCTelefono('');
       setCUnidadAsignadaId('');
       setCLicenciaNumero('');
@@ -581,14 +590,54 @@ function FlotaContenido() {
     }
   };
 
+  const sincronizarAccesoChofer = async (params: {
+    choferId: string;
+    nombre: string;
+    correo: string;
+    password?: string;
+  }) => {
+    const resp = await fetch('/api/usuarios/chofer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        choferId: params.choferId,
+        nombre: params.nombre,
+        correo: params.correo.trim().toLowerCase(),
+        password: params.password ? params.password : undefined,
+        usarDev: esLocal,
+        rolBase: 'chofer',
+        modulos: ['chofer'],
+      }),
+    });
+
+    const data = await resp.json();
+    if (!resp.ok) {
+      throw new Error(data.error || 'No se pudo configurar el acceso del chofer.');
+    }
+  };
+
   const guardarChofer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!cNombre.trim() || guardandoChofer) return;
+    const nombreLimpio = cNombre.trim();
+    const correoLimpio = cCorreo.trim().toLowerCase();
+    const passLimpia = cPassword;
+    if (!nombreLimpio || guardandoChofer) return;
+
+    if (passLimpia && passLimpia.length < 6) {
+      alert('La contraseña debe tener al menos 6 caracteres.');
+      return;
+    }
+
+    if (passLimpia && !correoLimpio) {
+      alert('Ingresa el correo de acceso para asignar una contraseña.');
+      return;
+    }
 
     try {
       setGuardandoChofer(true);
       const payload = {
-        nombre: cNombre.trim(),
+        nombre: nombreLimpio,
+        ...(correoLimpio ? { correo: correoLimpio } : {}),
         telefono: cTelefono.trim(),
         unidadAsignadaId: cUnidadAsignadaId || null,
         licenciaNumero: cLicenciaNumero.trim().toUpperCase(),
@@ -601,11 +650,24 @@ function FlotaContenido() {
         activo: true,
       };
 
+      let idFinalChofer = choferEditando?.id || '';
+
       if (choferEditando) {
         await updateDoc(doc(db, coleccion('choferes'), choferEditando.id), payload);
       } else {
-        await addDoc(collection(db, coleccion('choferes')), payload);
+        const nuevoDoc = await addDoc(collection(db, coleccion('choferes')), payload);
+        idFinalChofer = nuevoDoc.id;
       }
+
+      if (correoLimpio && idFinalChofer) {
+        await sincronizarAccesoChofer({
+          choferId: idFinalChofer,
+          nombre: nombreLimpio,
+          correo: correoLimpio,
+          password: passLimpia || undefined,
+        });
+      }
+
       setModalChoferAbierto(false);
     } catch (err) {
       alert(
@@ -639,9 +701,7 @@ function FlotaContenido() {
     >
       <header
         className={`border-b px-4 py-3.5 sticky top-0 z-10 flex flex-wrap items-center justify-between gap-3 ${
-          esOscuro
-            ? 'bg-slate-900 border-slate-800'
-            : 'bg-white border-slate-200 shadow-sm'
+          esOscuro ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
         }`}
       >
         <div className="flex items-center gap-2.5 min-w-0">
@@ -801,10 +861,7 @@ function FlotaContenido() {
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <h2 className="text-base font-extrabold truncate">{u.nombre}</h2>
-                          <IndicadorEstadoUnidad
-                            enRuta={estaEnRuta}
-                            cargando={estaCargando}
-                          />
+                          <IndicadorEstadoUnidad enRuta={estaEnRuta} cargando={estaCargando} />
                         </div>
                         <p
                           className={`text-xs mt-0.5 ${
@@ -962,6 +1019,7 @@ function FlotaContenido() {
               const incompleto = choferEstaIncompleto(c);
               const unidadBase = unidades.find((u) => u.id === c.unidadAsignadaId);
               const vigLicencia = estadoVigenciaFecha(c.licenciaVence);
+              const correoMostrado = c.correo || correosPorChoferId[c.id] || '';
 
               return (
                 <div
@@ -1003,7 +1061,7 @@ function FlotaContenido() {
                             />
                           </div>
                           <p className="text-xs text-slate-400 truncate mt-0.5">
-                            {c.telefono || 'Sin teléfono'}
+                            {correoMostrado || c.telefono || 'Sin correo ni teléfono'}
                           </p>
                           {estaOcupado && infoOcupado?.detalle && (
                             <p className="text-[11px] font-semibold text-emerald-400 mt-1 truncate">
@@ -1423,6 +1481,28 @@ function FlotaContenido() {
                     type="tel"
                     value={cTelefono}
                     onChange={(e) => setCTelefono(e.target.value)}
+                    className={claseCampo}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1">Correo de acceso</label>
+                  <input
+                    type="email"
+                    value={cCorreo}
+                    onChange={(e) => setCCorreo(e.target.value)}
+                    placeholder="chofer@empresa.com"
+                    className={claseCampo}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1">
+                    {choferEditando ? 'Nueva contraseña (opcional)' : 'Contraseña (mín. 6)'}
+                  </label>
+                  <input
+                    type="password"
+                    value={cPassword}
+                    onChange={(e) => setCPassword(e.target.value)}
+                    placeholder={choferEditando ? 'Dejar vacía para conservar' : '••••••••'}
                     className={claseCampo}
                   />
                 </div>
