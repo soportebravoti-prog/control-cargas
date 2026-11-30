@@ -97,6 +97,32 @@ function normalizarTexto(txt?: string | null): string {
     .toLowerCase();
 }
 
+function extraerAnioDesdeTexto(txt?: string | number | null): string {
+  if (txt === undefined || txt === null) return '';
+  const str = String(txt).trim();
+  if (/^\d{4}$/.test(str)) return str;
+  const match = str.match(/\b(19\d{2}|20\d{2})\b/);
+  return match ? match[1] : '';
+}
+
+function obtenerAnioEdicionUnidad(u: UnidadExt): string {
+  const directo = extraerAnioDesdeTexto(u.anio);
+  if (directo) return directo;
+  return extraerAnioDesdeTexto(u.nombre) || extraerAnioDesdeTexto(u.marcaModelo);
+}
+
+function obtenerMarcaEdicionUnidad(u: UnidadExt): string {
+  const marcaBase = (obtenerMarcaUnidad(u) || '').trim();
+  if (marcaBase) return marcaBase;
+  return (u.nombre || '').replace(/\s*\(\d{4}\)\s*$/, '').trim();
+}
+
+function obtenerModeloEdicionUnidad(u: UnidadExt): string {
+  const modeloBase = (obtenerModeloUnidad(u) || '').trim();
+  if (modeloBase) return modeloBase.replace(/\s*\(\d{4}\)\s*$/, '').trim();
+  return (u.marcaModelo || '').replace(/\s*\(\d{4}\)\s*$/, '').trim();
+}
+
 function coincideChoferEstricto(cg: CargaEstadoDoc, ch: ChoferExt): boolean {
   if (cg.choferId) {
     return cg.choferId === ch.id;
@@ -432,9 +458,9 @@ function FlotaContenido() {
       u.fotos?.frente && u.fotos?.trasera && (u.fotos?.costadoIzq || u.fotos?.costadoDer)
     );
     return (
-      !obtenerMarcaUnidad(u) ||
-      !obtenerModeloUnidad(u) ||
-      !u.anio ||
+      !obtenerMarcaEdicionUnidad(u) ||
+      !obtenerModeloEdicionUnidad(u) ||
+      !obtenerAnioEdicionUnidad(u) ||
       !u.placas ||
       !u.serie ||
       !u.seguroVence ||
@@ -476,9 +502,9 @@ function FlotaContenido() {
   const abrirModalUnidad = (u?: UnidadExt) => {
     if (u) {
       setUnidadEditando(u);
-      setUMarca(obtenerMarcaUnidad(u));
-      setUModelo(obtenerModeloUnidad(u));
-      setUAnio(u.anio !== undefined && u.anio !== null ? String(u.anio) : '');
+      setUMarca(obtenerMarcaEdicionUnidad(u));
+      setUModelo(obtenerModeloEdicionUnidad(u));
+      setUAnio(obtenerAnioEdicionUnidad(u));
       setUPlacas(u.placas || '');
       setUTipo(u.tipo || '');
       setUSerie(u.serie || '');
@@ -538,7 +564,7 @@ function FlotaContenido() {
   const guardarUnidad = async (e: React.FormEvent) => {
     e.preventDefault();
     const marcaLimpia = uMarca.trim();
-    const modeloLimpio = uModelo.trim();
+    const modeloLimpio = uModelo.trim().replace(/\s*\(\d{4}\)\s*$/, '').trim();
     if (!marcaLimpia || !modeloLimpio || guardandoUnidad) return;
     if (pesoTotalFotosUnidadKB > 850) {
       alert('El peso combinado de las fotos es muy alto. Elimina o vuelve a capturar alguna.');
@@ -756,6 +782,18 @@ function FlotaContenido() {
       )}`
     : '';
 
+  const tituloExpedienteModal = unidadEditando
+    ? [
+        uMarca.trim() || obtenerMarcaEdicionUnidad(unidadEditando),
+        uModelo.trim() || obtenerModeloEdicionUnidad(unidadEditando),
+        uAnio.trim() || obtenerAnioEdicionUnidad(unidadEditando)
+          ? `(${(uAnio.trim() || obtenerAnioEdicionUnidad(unidadEditando)).trim()})`
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' ')
+    : '';
+
   return (
     <div
       className={`min-h-screen pb-14 transition-colors ${
@@ -897,8 +935,9 @@ function FlotaContenido() {
               const estaCargando = Boolean(infoOperativa?.cargando);
 
               const tituloUnidad = obtenerTituloUnidad(u);
-              const marcaUnidad = obtenerMarcaUnidad(u);
-              const modeloUnidad = obtenerModeloUnidad(u);
+              const marcaUnidad = obtenerMarcaEdicionUnidad(u);
+              const modeloUnidad = obtenerModeloEdicionUnidad(u);
+              const anioUnidad = obtenerAnioEdicionUnidad(u);
               const incompleta = unidadEstaIncompleta(u);
               const choferBase = choferes.find((c) => c.id === u.choferDefaultId);
               const vigSeguro = estadoVigenciaFecha(u.seguroVence);
@@ -937,7 +976,7 @@ function FlotaContenido() {
                           {[
                             marcaUnidad && `Marca: ${marcaUnidad}`,
                             modeloUnidad && `Modelo: ${modeloUnidad}`,
-                            u.anio && `Año: ${u.anio}`,
+                            anioUnidad && `Año: ${anioUnidad}`,
                             u.tipo && `Tipo: ${u.tipo}`,
                           ]
                             .filter(Boolean)
@@ -1224,7 +1263,7 @@ function FlotaContenido() {
               <div>
                 <h3 className="font-bold text-base">
                   {unidadEditando
-                    ? `Expediente: ${obtenerTituloUnidad(unidadEditando)}`
+                    ? `Expediente: ${tituloExpedienteModal}`
                     : 'Registrar Nueva Unidad'}
                 </h3>
                 <p className="text-xs text-slate-400">
@@ -1395,7 +1434,8 @@ function FlotaContenido() {
                     ] as const
                   ).map(([campo, etiqueta]) => {
                     const imgActual = uFotos[campo];
-                    const tituloVista = [uMarca, uModelo, uAnio].filter(Boolean).join(' ') || 'Unidad';
+                    const tituloVista =
+                      [uMarca, uModelo, uAnio].filter(Boolean).join(' ') || 'Unidad';
                     return (
                       <div
                         key={campo}
