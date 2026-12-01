@@ -298,6 +298,7 @@ function ContenidoChofer() {
 
   const aplicoPredeterminadoChoferRef = useRef<string>('');
   const seleccionManualUnidadRef = useRef<boolean>(false);
+  const bloqueRevisionRef = useRef<HTMLDivElement | null>(null);
 
   const [pestana, setPestana] = useState<'ruta' | 'gasolina' | 'cierre'>('ruta');
   const [mensajeEstado, setMensajeEstado] = useState<string | null>(null);
@@ -381,9 +382,15 @@ function ContenidoChofer() {
     }, 4500);
   }, []);
 
-  const mostrarError = useCallback((texto: string) => {
+  const mostrarError = useCallback((texto: string, enfocarNiveles = false) => {
     setMensajeEstado(null);
     setErrorBanner(texto);
+    if (enfocarNiveles) {
+      setForzarRevisionSalida(true);
+      window.requestAnimationFrame(() => {
+        bloqueRevisionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    }
     window.setTimeout(() => {
       setErrorBanner((prev) => (prev ? null : prev));
     }, 6000);
@@ -531,7 +538,8 @@ function ContenidoChofer() {
     [choferes, choferId]
   );
 
-  const mapaUnidadesEnRuta = useMemo(() => {
+  // Unidades que están EN RUTA por OTRO chofer (nunca bloquea una ruta iniciada por Patio para el chofer actual)
+  const mapaUnidadesEnRutaOtroChofer = useMemo(() => {
     const mapa = new Map<string, InfoUnidadEnRuta>();
     const hoyIso = obtenerFechaHoyIso();
 
@@ -589,16 +597,16 @@ function ContenidoChofer() {
 
   const obtenerInfoUnidadEnRuta = useCallback(
     (unidadObj: UnidadExtendida): InfoUnidadEnRuta | null => {
-      if (mapaUnidadesEnRuta.has(unidadObj.id)) {
-        return mapaUnidadesEnRuta.get(unidadObj.id) || null;
+      if (mapaUnidadesEnRutaOtroChofer.has(unidadObj.id)) {
+        return mapaUnidadesEnRutaOtroChofer.get(unidadObj.id) || null;
       }
       const tituloNorm = normalizarTexto(obtenerTituloUnidad(unidadObj));
-      if (tituloNorm && mapaUnidadesEnRuta.has(tituloNorm)) {
-        return mapaUnidadesEnRuta.get(tituloNorm) || null;
+      if (tituloNorm && mapaUnidadesEnRutaOtroChofer.has(tituloNorm)) {
+        return mapaUnidadesEnRutaOtroChofer.get(tituloNorm) || null;
       }
       return null;
     },
-    [mapaUnidadesEnRuta]
+    [mapaUnidadesEnRutaOtroChofer]
   );
 
   const resolverUnidadParaChofer = useCallback(
@@ -709,8 +717,20 @@ function ContenidoChofer() {
     }
   }, [unidadQueryParam, bloquearNombreChofer, unidadId]);
 
+  // Sincroniza automáticamente la unidad cuando Patio asigna o inicia una ruta para el chofer actual
   useEffect(() => {
     if (choferes.length === 0 || unidades.length === 0) return;
+
+    if (choferId) {
+      const res = resolverUnidadParaChofer(choferId, choferes, unidades, cargas);
+      if (res?.origen === 'PATIO' && unidadId !== res.unidad.id) {
+        setUnidadId(res.unidad.id);
+        setOrigenAsignacion('PATIO');
+        setCambiandoUnidad(false);
+        window.localStorage.setItem(CLAVE_UNIDAD_STORAGE, res.unidad.id);
+        return;
+      }
+    }
 
     if (unidadQueryParam) {
       if (!bloquearNombreChofer) {
@@ -1013,7 +1033,7 @@ function ContenidoChofer() {
 
     const kmNum = kilometrajeSalida ? Number(kilometrajeSalida) : null;
     if (!kmNum || kmNum <= 0) {
-      mostrarError('Ingresa el kilometraje inicial de la unidad para guardar la revisión.');
+      mostrarError('Ingresa el kilometraje inicial de la unidad para guardar la revisión.', true);
       return;
     }
 
@@ -1044,7 +1064,7 @@ function ContenidoChofer() {
       setKmInicialHoy(kmNum);
       setForzarRevisionSalida(false);
       setObservacionesSalida('');
-      mostrarAviso(`Revisión guardada para ${tituloUnidadActual}.`);
+      mostrarAviso(`Revisión de niveles guardada para ${tituloUnidadActual}.`);
     } catch (err) {
       mostrarError(
         `No se pudo guardar la revisión: ${err instanceof Error ? err.message : 'Error desconocido'}`
@@ -1073,7 +1093,8 @@ function ContenidoChofer() {
 
     if (!salidaEnviadaHoy) {
       mostrarError(
-        'Primero completa y guarda la revisión de niveles y kilometraje antes de iniciar ruta.'
+        'Completa y guarda primero la revisión de niveles y kilometraje antes de iniciar ruta.',
+        true
       );
       return;
     }
@@ -1096,13 +1117,8 @@ function ContenidoChofer() {
 
       if (cargaAbiertaUnidad) {
         if (esCargaEnRuta(cargaAbiertaUnidad.estado)) {
-          setModalUnidadEnRuta({
-            unidadId: unidadActual.id,
-            unidadNombre: tituloUnidadActual,
-            choferNombre: obtenerChoferDeCarga(cargaAbiertaUnidad) || 'Otro chofer',
-            estado: cargaAbiertaUnidad.estado || 'EN_RUTA',
-            destino: cargaAbiertaUnidad.destino,
-          });
+          reproducirSonidoChofer('SALIDA');
+          mostrarAviso(`Ruta ya activa para ${tituloUnidadActual}.`);
           return;
         }
         await updateDoc(doc(db, coleccion('cargas'), cargaAbiertaUnidad.id), {
@@ -1171,7 +1187,8 @@ function ContenidoChofer() {
 
     if (!salidaEnviadaHoy) {
       mostrarError(
-        'Primero completa y guarda la revisión de niveles y kilometraje antes de iniciar ruta.'
+        'Completa y guarda primero la revisión de niveles y kilometraje antes de iniciar ruta.',
+        true
       );
       return;
     }
@@ -1190,7 +1207,7 @@ function ContenidoChofer() {
         ...(choferActual ? { choferId: choferActual.id } : {}),
         fechaOperacion: carga.fechaOperacion || obtenerFechaHoyIso(),
         estado: 'EN_RUTA',
-        horaSalida: new Date().toISOString(),
+        horaSalida: carga.horaSalida || new Date().toISOString(),
       });
       reproducirSonidoChofer('SALIDA');
       mostrarAviso(
@@ -1207,9 +1224,12 @@ function ContenidoChofer() {
 
   const finalizarRuta = async (carga: CargaDoc) => {
     if (ocupado) return;
+
+    // Bloquea finalizar si aún no se ha guardado la revisión de niveles de hoy
     if (!salidaEnviadaHoy) {
       mostrarError(
-        'Primero completa y guarda la revisión de niveles y kilometraje.'
+        'No puedes finalizar la ruta todavía: primero revisa y guarda los niveles y kilometraje de la unidad.',
+        true
       );
       return;
     }
@@ -1421,6 +1441,7 @@ function ContenidoChofer() {
     if (salidaEnviadaHoy) {
       return (
         <div
+          ref={bloqueRevisionRef}
           className={`rounded-xl border px-3 py-2.5 flex items-center justify-between gap-2 flex-wrap ${
             esOscuro
               ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-300'
@@ -1429,7 +1450,7 @@ function ContenidoChofer() {
         >
           <span className="text-xs font-bold inline-flex items-center gap-1.5">
             <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-            Revisión de salida de hoy completada
+            Revisión de niveles de hoy completada
             {kmInicialHoy !== null ? ` • Km inicial: ${kmInicialHoy}` : ''}
           </span>
           <button
@@ -1449,6 +1470,7 @@ function ContenidoChofer() {
 
     return (
       <div
+        ref={bloqueRevisionRef}
         className={`rounded-xl border p-3.5 space-y-4 ${
           esOscuro
             ? 'bg-slate-950/70 border-amber-500/40'
@@ -1463,7 +1485,7 @@ function ContenidoChofer() {
                 Revisión de niveles y unidad
               </p>
               <p className={`text-[11px] ${esOscuro ? 'text-slate-400' : 'text-slate-600'}`}>
-                Revisa combustible, niveles, llantas y kilometraje antes de salir
+                Revisa combustible, niveles, llantas y kilometraje (requerido para finalizar ruta)
               </p>
             </div>
           </div>
@@ -1480,7 +1502,7 @@ function ContenidoChofer() {
         </div>
 
         <div className="space-y-1.5">
-          <label className="block text-xs font-bold">Nivel de combustible al salir *</label>
+          <label className="block text-xs font-bold">Nivel de combustible *</label>
           <div className="grid grid-cols-5 gap-1.5">
             {(['VACIO', '1/4', '1/2', '3/4', 'LLENO'] as const).map((niv) => (
               <button
@@ -1505,12 +1527,12 @@ function ContenidoChofer() {
           {renderSelectorNivel('Aceite de motor *', aceite, setAceite)}
           {renderSelectorNivel('Anticongelante *', anticongelante, setAnticongelante)}
           {renderSelectorNivel('Llantas *', llantas, setLlantas)}
-          {renderSelectorNivel('Limpieza al salir *', limpiezaSalida, setLimpiezaSalida)}
+          {renderSelectorNivel('Limpieza de unidad *', limpiezaSalida, setLimpiezaSalida)}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label className="block text-xs font-bold mb-1">Kilometraje inicial *</label>
+            <label className="block text-xs font-bold mb-1">Kilometraje *</label>
             <input
               type="number"
               inputMode="numeric"
@@ -1525,7 +1547,7 @@ function ContenidoChofer() {
             <label className="block text-xs font-bold mb-1">Observaciones (opcional)</label>
             <input
               type="text"
-              placeholder="Algún detalle antes de salir..."
+              placeholder="Algún detalle de la unidad..."
               value={observacionesSalida}
               onChange={(e) => setObservacionesSalida(e.target.value)}
               className={claseCampo}
@@ -1582,7 +1604,7 @@ function ContenidoChofer() {
               Portal del Chofer — Ruta y Jornada
             </h1>
             <p className={`text-xs truncate ${esOscuro ? 'text-slate-400' : 'text-slate-500'}`}>
-              Revisión de salida, ruta en vivo, gasolina y cierre de día
+              Revisión de niveles, ruta en vivo, gasolina y cierre de día
             </p>
           </div>
         </div>
@@ -1894,7 +1916,7 @@ function ContenidoChofer() {
                               : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
                           }`}
                         >
-                          {enRuta ? 'EN RUTA' : cg.estado || 'CARGANDO'}
+                          {enRuta ? 'EN RUTA (INICIADA)' : cg.estado || 'CARGANDO'}
                         </span>
                         <h2 className="text-lg font-extrabold">
                           {nombreUn || 'Unidad sin nombre'}
