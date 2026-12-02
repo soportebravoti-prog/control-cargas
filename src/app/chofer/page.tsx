@@ -54,6 +54,8 @@ import {
   CalendarClock,
   Box,
   ClipboardCheck,
+  Download,
+  Share2,
 } from 'lucide-react';
 
 interface CargaDoc {
@@ -129,6 +131,26 @@ interface CierreUnidadDoc {
   creadoEn?: string;
 }
 
+interface ResumenCierreJornada {
+  fechaIso: string;
+  horaTexto: string;
+  unidadNombre: string;
+  choferNombre: string;
+  kmInicial: number | null;
+  kmFinal: number | null;
+  kmRecorridos: number | null;
+  nivelCombustible: NivelTanque;
+  limpieza: 'LIMPIA' | 'REQUIERE_LAVADO';
+  tieneGolpeODano: boolean;
+  descripcionDano: string;
+  litrosDia: number;
+  montoGasolinaDia: number;
+  cargasCount: number;
+  incluyeLavado: boolean;
+  estadoLavadoTexto: string;
+  revisionResumen: string;
+}
+
 type NivelTanque = 'VACIO' | '1/4' | '1/2' | '3/4' | 'LLENO';
 type TipoCapturaLavado = 'interior' | 'exterior' | 'caja';
 
@@ -192,6 +214,172 @@ function esUsuarioMoctezuma(nombre?: string | null, correo?: string | null): boo
   const n = normalizarTexto(nombre);
   const c = normalizarTexto(correo);
   return n.includes('moctezuma') || c.includes('moctezuma');
+}
+
+function aplicaCicloLavadoCada3Dias(fechaIso: string): boolean {
+  const partes = fechaIso.split('-').map(Number);
+  if (partes.length === 3 && !partes.some(Number.isNaN)) {
+    const fechaUtc = new Date(Date.UTC(partes[0], partes[1] - 1, partes[2]));
+    const diaEpoch = Math.floor(fechaUtc.getTime() / (1000 * 60 * 60 * 24));
+    return diaEpoch % 3 === 0;
+  }
+  return false;
+}
+
+function escaparTextoPdf(texto: string): string {
+  const sinAcentos = texto
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\x20-\x7E]/g, ' ');
+  return sinAcentos.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+}
+
+function envolverLineasPdf(texto: string, maxChars = 88): string[] {
+  if (!texto) return [''];
+  const palabras = texto.split(/\s+/);
+  const resultado: string[] = [];
+  let actual = '';
+  for (const p of palabras) {
+    const candidata = actual ? `${actual} ${p}` : p;
+    if (candidata.length <= maxChars) {
+      actual = candidata;
+    } else {
+      if (actual) resultado.push(actual);
+      actual = p.length > maxChars ? p.slice(0, maxChars) : p;
+    }
+  }
+  if (actual) resultado.push(actual);
+  return resultado;
+}
+
+function crearBlobPdfDesdeLineas(lineas: string[]): Blob {
+  const lineasPorPagina = 48;
+  const paginas: string[][] = [];
+  for (let i = 0; i < lineas.length; i += lineasPorPagina) {
+    paginas.push(lineas.slice(i, i + lineasPorPagina));
+  }
+  if (paginas.length === 0) paginas.push(['']);
+
+  const objetos: string[] = [];
+  objetos.push('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+
+  const fontObjId = 3;
+  const primerPageId = 4;
+  const pageObjIds: number[] = [];
+  const contentObjIds: number[] = [];
+
+  paginas.forEach((_, idx) => {
+    const pageId = primerPageId + idx * 2;
+    const contentId = pageId + 1;
+    pageObjIds.push(pageId);
+    contentObjIds.push(contentId);
+  });
+
+  objetos.push(
+    `2 0 obj\n<< /Type /Pages /Kids [${pageObjIds
+      .map((id) => `${id} 0 R`)
+      .join(' ')}] /Count ${pageObjIds.length} >>\nendobj\n`
+  );
+
+  objetos.push(
+    `${fontObjId} 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n`
+  );
+
+  paginas.forEach((lineasPagina, idx) => {
+    const pageId = pageObjIds[idx];
+    const contentId = contentObjIds[idx];
+
+    const comandos: string[] = ['BT', '/F1 10 Tf', '42 790 Td', '15 TL'];
+    lineasPagina.forEach((linea, lIdx) => {
+      const segura = escaparTextoPdf(linea);
+      if (lIdx === 0) {
+        comandos.push(`(${segura}) Tj`);
+      } else {
+        comandos.push(`T* (${segura}) Tj`);
+      }
+    });
+    comandos.push('ET');
+    const streamData = comandos.join('\n');
+    const byteLength = new TextEncoder().encode(streamData).length;
+
+    objetos.push(
+      `${pageId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${fontObjId} 0 R >> >> /Contents ${contentId} 0 R >>\nendobj\n`
+    );
+    objetos.push(
+      `${contentId} 0 obj\n<< /Length ${byteLength} >>\nstream\n${streamData}\nendstream\nendobj\n`
+    );
+  });
+
+  let pdfStr = '%PDF-1.4\n';
+  const offsets: number[] = [0];
+  const encoder = new TextEncoder();
+
+  for (const obj of objetos) {
+    offsets.push(encoder.encode(pdfStr).length);
+    pdfStr += obj;
+  }
+
+  const xrefStart = encoder.encode(pdfStr).length;
+  pdfStr += `xref\n0 ${objetos.length + 1}\n`;
+  pdfStr += '0000000000 65535 f \n';
+  for (let i = 1; i <= objetos.length; i++) {
+    pdfStr += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+  }
+  pdfStr += `trailer\n<< /Size ${objetos.length + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF`;
+
+  return new Blob([encoder.encode(pdfStr)], { type: 'application/pdf' });
+}
+
+function construirLineasPdfJornada(info: ResumenCierreJornada): string[] {
+  const lineas: string[] = [];
+  const pushWrap = (txt: string) => {
+    lineas.push(...envolverLineasPdf(txt));
+  };
+
+  pushWrap('CIERRE DIARIO DE UNIDAD Y CHOFER');
+  pushWrap(`Fecha: ${info.fechaIso} | Hora cierre: ${info.horaTexto}`);
+  pushWrap(`Unidad: ${info.unidadNombre} | Chofer: ${info.choferNombre}`);
+  lineas.push('');
+
+  pushWrap('=== 1. REVISION DE LA MANANA ===');
+  pushWrap(info.revisionResumen || 'Sin registro de revision vinculado.');
+  lineas.push('');
+
+  pushWrap('=== 2. GASOLINA ===');
+  pushWrap(
+    `Cargas: ${info.cargasCount} | Total litros: ${info.litrosDia.toFixed(
+      2
+    )} L | Total monto: $${info.montoGasolinaDia.toFixed(2)} MXN`
+  );
+  lineas.push('');
+
+  pushWrap('=== 3. CIERRE DEL DIA ===');
+  pushWrap(
+    `Km inicial: ${
+      info.kmInicial !== null ? `${info.kmInicial.toLocaleString('es-MX')} km` : '---'
+    } | Km final: ${
+      info.kmFinal !== null ? `${info.kmFinal.toLocaleString('es-MX')} km` : '---'
+    } | Km recorridos: ${
+      info.kmRecorridos !== null ? `${info.kmRecorridos.toLocaleString('es-MX')} km` : '---'
+    }`
+  );
+  pushWrap(
+    `Gasolina entrega: ${info.nivelCombustible} | Danos: ${
+      info.tieneGolpeODano ? `SI (${info.descripcionDano || 'Sin detalle'})` : 'NO'
+    }`
+  );
+
+  if (info.incluyeLavado) {
+    lineas.push('');
+    pushWrap('=== 4. LAVADO (CICLO CADA 3 DIAS) ===');
+    pushWrap(`Estatus: ${info.estadoLavadoTexto}`);
+  }
+
+  lineas.push('');
+  pushWrap('=== 5. CAJA (CONTROL DIARIO) ===');
+  pushWrap('Registro diario incluido para control y conciliacion de caja.');
+
+  return lineas;
 }
 
 function unidadTieneCajaOBatea(u?: UnidadExtendida | null): boolean {
@@ -433,7 +621,19 @@ function ContenidoChofer() {
       choferId?: string;
       choferNombre?: string;
       kilometraje?: number | null;
+      nivelCombustible?: string;
+      aceite?: string;
+      anticongelante?: string;
+      llantas?: string;
       creadoEn?: string;
+    }>
+  >([]);
+  const [gasolinaHoyDocs, setGasolinaHoyDocs] = useState<
+    Array<{
+      unidadId?: string;
+      unidadNombre?: string;
+      litros?: number | null;
+      monto?: number | null;
     }>
   >([]);
   const [cierresHoyDocs, setCierresHoyDocs] = useState<Array<Record<string, unknown>>>([]);
@@ -498,7 +698,7 @@ function ContenidoChofer() {
 
   const [destinoSinRemision, setDestinoSinRemision] = useState<string>('');
 
-  // Revisión inicial / salida: kilometraje vinculado a la unidad + foto tablero obligatoria
+  // Revisión inicial / salida
   const [forzarRevisionSalida, setForzarRevisionSalida] = useState<boolean>(false);
   const [kmInicialHoy, setKmInicialHoy] = useState<number | null>(null);
   const [nivelCombustibleSalida, setNivelCombustibleSalida] = useState<NivelTanque>('3/4');
@@ -511,7 +711,7 @@ function ContenidoChofer() {
   const [fotoTableroSalida, setFotoTableroSalida] = useState<string>('');
   const [procesandoFotoTableroSalida, setProcesandoFotoTableroSalida] = useState<boolean>(false);
 
-  // Gasolina con IA y nivel del tanque
+  // Gasolina
   const [litros, setLitros] = useState<string>('');
   const [monto, setMonto] = useState<string>('');
   const [nivelCombustibleGasolina, setNivelCombustibleGasolina] = useState<NivelTanque>('LLENO');
@@ -520,7 +720,7 @@ function ContenidoChofer() {
   const [leyendoTicketIa, setLeyendoTicketIa] = useState<boolean>(false);
   const [avisoIaTicket, setAvisoIaTicket] = useState<string>('');
 
-  // Lavado / limpieza (Casilla "Unidad con caja" + Interior, Exterior y Caja en vivo)
+  // Lavado / limpieza
   const [unidadConCajaMarcada, setUnidadConCajaMarcada] = useState<boolean>(false);
   const [fotoInteriorCamara, setFotoInteriorCamara] = useState<string>('');
   const [fotoExteriorCamara, setFotoExteriorCamara] = useState<string>('');
@@ -533,7 +733,7 @@ function ContenidoChofer() {
   const videoLavadoRef = useRef<HTMLVideoElement | null>(null);
   const streamLavadoRef = useRef<MediaStream | null>(null);
 
-  // Cierre de día: libre avance de kilómetros (sin coincidir con cierre previo) + foto tablero obligatoria
+  // Cierre de día
   const [nivelCombustibleCierre, setNivelCombustibleCierre] = useState<NivelTanque>('1/2');
   const [kilometrajeCierre, setKilometrajeCierre] = useState<string>('');
   const [limpiezaEntrega, setLimpiezaEntrega] = useState<'LIMPIA' | 'REQUIERE_LAVADO'>('LIMPIA');
@@ -547,6 +747,8 @@ function ContenidoChofer() {
     hora: string;
     unidad: string;
   } | null>(null);
+  const [resumenCierrePdf, setResumenCierrePdf] = useState<ResumenCierreJornada | null>(null);
+  const [avisoCompartir, setAvisoCompartir] = useState<string>('');
 
   const mostrarAviso = useCallback((texto: string) => {
     setErrorBanner(null);
@@ -663,9 +865,27 @@ function ContenidoChofer() {
           choferId: r.choferId as string | undefined,
           choferNombre: r.choferNombre as string | undefined,
           kilometraje: typeof r.kilometraje === 'number' ? r.kilometraje : null,
+          nivelCombustible: r.nivelCombustible as string | undefined,
+          aceite: r.aceite as string | undefined,
+          anticongelante: r.anticongelante as string | undefined,
+          llantas: r.llantas as string | undefined,
           creadoEn: typeof r.creadoEn === 'string' ? r.creadoEn : '',
         }));
       setRevisionesHoy(revs);
+
+      const gasHoy = allHoy
+        .filter((r) =>
+          ['CARGA_GASOLINA', 'GASOLINA'].includes(
+            String(r.tipo || r.tipoReporte || '').toUpperCase()
+          )
+        )
+        .map((r) => ({
+          unidadId: r.unidadId as string | undefined,
+          unidadNombre: r.unidadNombre as string | undefined,
+          litros: typeof r.litros === 'number' ? r.litros : Number(r.litros) || null,
+          monto: typeof r.monto === 'number' ? r.monto : Number(r.monto) || null,
+        }));
+      setGasolinaHoyDocs(gasHoy);
 
       const cierresHoy = allHoy.filter(
         (r) => String(r.tipo || r.tipoReporte || '').toUpperCase() === 'CIERRE_DIA'
@@ -755,7 +975,6 @@ function ContenidoChofer() {
     [choferActual, perfilActual, usuarioAuth]
   );
 
-  // Bloqueo de viajes en cualquier unidad si el chofer ya cerró el día hoy
   const jornadaCerradaHoy = useMemo(() => {
     const nombreReferencia = choferActual?.nombre || perfilActual?.nombre || '';
     const idReferencia = choferActual?.id || perfilActual?.choferId || '';
@@ -769,7 +988,6 @@ function ContenidoChofer() {
     });
   }, [cierresHoyDocs, choferActual, perfilActual]);
 
-  // Unidad con la que el chofer inició su jornada hoy
   const unidadInicioJornada = useMemo<UnidadExtendida | null>(() => {
     const nombreRef = choferActual?.nombre || perfilActual?.nombre || '';
     const idRef = choferActual?.id || perfilActual?.choferId || '';
@@ -1145,6 +1363,8 @@ function ContenidoChofer() {
     setMensajeEstado(null);
     setErrorBanner(null);
     setJornadaCerradaInfo(null);
+    setResumenCierrePdf(null);
+    setAvisoCompartir('');
     setForzarRevisionSalida(false);
 
     if (!nuevoChoferId) {
@@ -1181,6 +1401,8 @@ function ContenidoChofer() {
         setOrigenAsignacion(null);
         setCambiandoUnidad(false);
         setJornadaCerradaInfo(null);
+        setResumenCierrePdf(null);
+        setAvisoCompartir('');
         setForzarRevisionSalida(false);
         setKilometrajeSalida('');
         setKmInicialHoy(null);
@@ -1204,6 +1426,8 @@ function ContenidoChofer() {
       setOrigenAsignacion(origen);
       setCambiandoUnidad(false);
       setJornadaCerradaInfo(null);
+      setResumenCierrePdf(null);
+      setAvisoCompartir('');
       setForzarRevisionSalida(false);
 
       window.localStorage.setItem(CLAVE_UNIDAD_STORAGE, nuevaUnidadId);
@@ -1254,7 +1478,6 @@ function ContenidoChofer() {
     [unidadParaCierre]
   );
 
-  // Último cierre de día registrado para la unidad seleccionada (referencia para kilometraje inicial)
   const ultimoCierreUnidadActual = useMemo<CierreUnidadDoc | null>(() => {
     if (!unidadActual) return null;
     const cierresUnidad = historialCierres.filter((c) => {
@@ -1291,7 +1514,6 @@ function ContenidoChofer() {
     [unidadParaCierre]
   );
 
-  // Sincronizar casilla "Unidad con caja" al cambiar de unidad
   useEffect(() => {
     if (!unidadActual) return;
     if (sincronizoCasillaCajaRef.current === unidadActual.id) return;
@@ -1313,7 +1535,6 @@ function ContenidoChofer() {
   const exigeCajaEnActual = unidadConCajaMarcada || unidadActualTieneCaja;
   const exigeCajaEnCierre = unidadCierreTieneCaja || unidadConCajaMarcada;
 
-  // Historial de lavado y limpieza de la unidad actual (ciclo de 3 días + caja diaria)
   const estadoLavadoUnidad = useMemo(() => {
     const hoyIso = obtenerFechaHoyIso();
     if (!unidadActual) {
@@ -1364,7 +1585,6 @@ function ContenidoChofer() {
     };
   }, [historialLimpieza, unidadActual]);
 
-  // Verifica si la unidad de cierre (con caja/batea) ya tiene su limpieza de caja subida hoy
   const cajaCierreLimpiaHoy = useMemo(() => {
     if (!unidadParaCierre) return false;
     if (!exigeCajaEnCierre) return true;
@@ -1387,7 +1607,6 @@ function ContenidoChofer() {
 
   const salidaEnviadaHoy = revisionUnidadActual !== null && !forzarRevisionSalida;
 
-  // Sincronizar kilometraje inicial al cambiar de unidad o al tener revisión / último cierre
   useEffect(() => {
     if (!unidadActual) {
       setKmInicialHoy(null);
@@ -1571,7 +1790,6 @@ function ContenidoChofer() {
       return;
     }
 
-    // Coincidencia obligatoria únicamente en el kilometraje inicial / salida contra el último cierre de la unidad
     if (kmEsperadoSalidaUnidadActual !== null && kmNum !== kmEsperadoSalidaUnidadActual) {
       mostrarError(
         `El kilometraje inicial (${kmNum}) debe coincidir con ${kmEsperadoSalidaUnidadActual} (último cierre de ${tituloUnidadActual}).`,
@@ -1844,7 +2062,7 @@ function ContenidoChofer() {
     if (!file) return;
     setAvisoIaTicket('');
     try {
-      const comprimida = await comprimirImagen(file, 1000, 0.72);
+      const comprimida = await comprimirImagen(file, 720, 0.52);
       setFotoTicketGas(comprimida);
 
       setLeyendoTicketIa(true);
@@ -1864,7 +2082,9 @@ function ContenidoChofer() {
           setAvisoIaTicket('No se detectaron números claros; captura litros y monto a mano.');
         }
       } else {
-        setAvisoIaTicket('Lectura IA no disponible; captura litros y monto manualmente.');
+        setAvisoIaTicket(
+          `IA: ${data?.error || 'No disponible'} — captura litros y monto manualmente.`
+        );
       }
     } catch {
       mostrarError('No se pudo procesar la foto del ticket.');
@@ -2087,6 +2307,7 @@ function ContenidoChofer() {
       return;
     }
 
+    const fechaHoy = obtenerFechaHoyIso();
     const horaCierre = obtenerHoraActualTexto();
     const kmRecorridos =
       kmFinalNum !== null && kmInicialHoy !== null && kmFinalNum >= kmInicialHoy
@@ -2094,6 +2315,31 @@ function ContenidoChofer() {
         : null;
     const nombreOperador = choferActual?.nombre || perfilActual?.nombre || 'Moctezuma';
     const idOperador = choferActual?.id || perfilActual?.choferId || usuarioAuth?.uid || '';
+
+    const cargasUnidadHoy = gasolinaHoyDocs.filter((g) =>
+      perteneceAUnidad(g, unidadParaCierre)
+    );
+    const litrosDia = cargasUnidadHoy.reduce((s, g) => s + (Number(g.litros) || 0), 0);
+    const montoGasolinaDia = cargasUnidadHoy.reduce((s, g) => s + (Number(g.monto) || 0), 0);
+
+    const revUnidadHoy = revisionesHoy.find((r) => perteneceAUnidad(r, unidadParaCierre));
+    const revisionResumen = revUnidadHoy
+      ? `Km inicial: ${
+          revUnidadHoy.kilometraje !== null && revUnidadHoy.kilometraje !== undefined
+            ? `${revUnidadHoy.kilometraje} km`
+            : '---'
+        } | Comb: ${revUnidadHoy.nivelCombustible || '---'} | Aceite: ${
+          revUnidadHoy.aceite || '---'
+        } | Anticong: ${revUnidadHoy.anticongelante || '---'} | Llantas: ${
+          revUnidadHoy.llantas || '---'
+        }`
+      : kmInicialHoy !== null
+      ? `Km inicial: ${kmInicialHoy} km`
+      : 'Sin revisión previa registrada hoy';
+
+    const incluyeLavado = aplicaCicloLavadoCada3Dias(fechaHoy);
+    const estadoLavadoTexto =
+      limpiezaEntrega === 'REQUIERE_LAVADO' ? 'Requiere lavado' : 'Limpia y lista';
 
     try {
       setOcupado(true);
@@ -2116,8 +2362,8 @@ function ContenidoChofer() {
         descripcionDano: tieneGolpeODano ? descripcionDano.trim() : '',
         fotoDano: tieneGolpeODano ? fotoDano : '',
         fotoTableroCierre,
-        fechaIso: obtenerFechaHoyIso(),
-        fechaOperacion: obtenerFechaHoyIso(),
+        fechaIso: fechaHoy,
+        fechaOperacion: fechaHoy,
         horaTexto: horaCierre,
         creadoEn: new Date().toISOString(),
       });
@@ -2125,7 +2371,7 @@ function ContenidoChofer() {
       const cargasDeUnidadCierre = cargas.filter((cg) => {
         if (!esCargaAbierta(cg.estado)) return false;
         const fechaDoc = cg.fechaOperacion || cg.fechaIso;
-        if (fechaDoc && fechaDoc !== obtenerFechaHoyIso()) return false;
+        if (fechaDoc && fechaDoc !== fechaHoy) return false;
         return cargaPerteneceAUnidadExacta(cg, unidadParaCierre, unidades);
       });
 
@@ -2138,6 +2384,26 @@ function ContenidoChofer() {
 
       reproducirSonidoChofer('FINALIZADA');
       setJornadaCerradaInfo({ hora: horaCierre, unidad: tituloUnidadCierre });
+      setResumenCierrePdf({
+        fechaIso: fechaHoy,
+        horaTexto: horaCierre,
+        unidadNombre: tituloUnidadCierre,
+        choferNombre: nombreOperador,
+        kmInicial: kmInicialHoy,
+        kmFinal: kmFinalNum,
+        kmRecorridos,
+        nivelCombustible: nivelCombustibleCierre,
+        limpieza: limpiezaEntrega,
+        tieneGolpeODano,
+        descripcionDano: tieneGolpeODano ? descripcionDano.trim() : '',
+        litrosDia,
+        montoGasolinaDia,
+        cargasCount: cargasUnidadHoy.length,
+        incluyeLavado,
+        estadoLavadoTexto,
+        revisionResumen,
+      });
+      setAvisoCompartir('');
       setKilometrajeCierre('');
       setTieneGolpeODano(false);
       setDescripcionDano('');
@@ -2153,6 +2419,73 @@ function ContenidoChofer() {
       setOcupado(false);
     }
   };
+
+  const descargarPdfJornada = useCallback(() => {
+    if (!resumenCierrePdf) return;
+    const blob = crearBlobPdfDesdeLineas(construirLineasPdfJornada(resumenCierrePdf));
+    const url = URL.createObjectURL(blob);
+    const nombreSeguro = resumenCierrePdf.unidadNombre
+      .toLowerCase()
+      .replace(/[^a-z0-9-_]+/gi, '-');
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `cierre-diario-${nombreSeguro}-${resumenCierrePdf.fechaIso}.pdf`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [resumenCierrePdf]);
+
+  const compartirPorWhatsAppJornada = useCallback(async () => {
+    if (!resumenCierrePdf) return;
+    setAvisoCompartir('');
+
+    const resumenTexto = [
+      `*Cierre diario — ${resumenCierrePdf.unidadNombre}*`,
+      `Fecha: ${resumenCierrePdf.fechaIso} (${resumenCierrePdf.horaTexto})`,
+      `Chofer: ${resumenCierrePdf.choferNombre}`,
+      `Km: ${resumenCierrePdf.kmInicial ?? '---'} -> ${
+        resumenCierrePdf.kmFinal ?? '---'
+      }${
+        resumenCierrePdf.kmRecorridos !== null
+          ? ` (+${resumenCierrePdf.kmRecorridos} km)`
+          : ''
+      }`,
+      `Gasolina: ${resumenCierrePdf.litrosDia.toFixed(
+        2
+      )} L ($${resumenCierrePdf.montoGasolinaDia.toFixed(2)} MXN)`,
+      `Caja diaria: registrada`,
+    ].join('\n');
+
+    const nombreSeguro = resumenCierrePdf.unidadNombre
+      .toLowerCase()
+      .replace(/[^a-z0-9-_]+/gi, '-');
+    const nombreArchivo = `cierre-diario-${nombreSeguro}-${resumenCierrePdf.fechaIso}.pdf`;
+    const blob = crearBlobPdfDesdeLineas(construirLineasPdfJornada(resumenCierrePdf));
+    const archivoPdf = new File([blob], nombreArchivo, { type: 'application/pdf' });
+
+    if (
+      typeof navigator !== 'undefined' &&
+      typeof navigator.share === 'function' &&
+      typeof navigator.canShare === 'function' &&
+      navigator.canShare({ files: [archivoPdf] })
+    ) {
+      try {
+        await navigator.share({
+          title: `Cierre diario ${resumenCierrePdf.unidadNombre}`,
+          text: resumenTexto,
+          files: [archivoPdf],
+        });
+        return;
+      } catch {
+        // Si el usuario cancela o falla share de archivo, abrir WhatsApp con texto
+      }
+    }
+
+    const urlWa = `https://wa.me/?text=${encodeURIComponent(resumenTexto)}`;
+    window.open(urlWa, '_blank', 'noopener,noreferrer');
+    setAvisoCompartir(
+      'Se abrió WhatsApp con el resumen del cierre. Si necesitas adjuntar el PDF, descárgalo con "Descargar PDF".'
+    );
+  }, [resumenCierrePdf]);
 
   const claseTarjeta = esOscuro
     ? 'bg-slate-900/90 border-slate-800 text-slate-100'
@@ -3422,16 +3755,61 @@ function ContenidoChofer() {
         {pestana === 'cierre' && (
           <section className="space-y-4">
             {jornadaCerradaInfo && (
-              <div className="border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 rounded-2xl p-4 flex items-center gap-3">
-                <CheckCircle2 className="w-6 h-6 text-emerald-400 shrink-0" />
-                <div className="text-xs sm:text-sm">
-                  <p className="font-extrabold">
-                    Jornada cerrada a las {jornadaCerradaInfo.hora}
-                  </p>
-                  <p className="opacity-90">
-                    Entrega de {jornadaCerradaInfo.unidad} registrada correctamente.
-                  </p>
+              <div className="border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 rounded-2xl p-4 space-y-3">
+                <div className="flex items-center gap-3">
+                  <CheckCircle2 className="w-6 h-6 text-emerald-400 shrink-0" />
+                  <div className="text-xs sm:text-sm">
+                    <p className="font-extrabold">
+                      Jornada cerrada a las {jornadaCerradaInfo.hora}
+                    </p>
+                    <p className="opacity-90">
+                      Entrega de {jornadaCerradaInfo.unidad} guardada en auditoría. Puedes
+                      descargar el PDF, compartirlo por WhatsApp o no hacer nada.
+                    </p>
+                  </div>
                 </div>
+
+                {resumenCierrePdf && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={descargarPdfJornada}
+                      className="py-2.5 px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>Descargar PDF</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={compartirPorWhatsAppJornada}
+                      className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition"
+                    >
+                      <Share2 className="w-4 h-4" />
+                      <span>Compartir por WhatsApp</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setJornadaCerradaInfo(null);
+                        setResumenCierrePdf(null);
+                        setAvisoCompartir('');
+                      }}
+                      className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition ${
+                        esOscuro
+                          ? 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                          : 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+                      }`}
+                    >
+                      <span>No hacer nada</span>
+                    </button>
+                  </div>
+                )}
+
+                {avisoCompartir && (
+                  <p className="text-[11px] text-emerald-200">{avisoCompartir}</p>
+                )}
               </div>
             )}
 
