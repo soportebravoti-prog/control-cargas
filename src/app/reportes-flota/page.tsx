@@ -49,7 +49,7 @@ interface ReporteFlotaDoc {
   fechaIso?: string;
   fechaOperacion?: string;
   horaTexto?: string;
-  creadoEn?: string;
+  creadoEn?: string | { toDate?: () => Date };
 
   // Revisión salida
   nivelCombustible?: string;
@@ -111,11 +111,24 @@ function normalizarTipo(r: ReporteFlotaDoc): string {
   return (r.tipo || r.tipoReporte || '').trim().toUpperCase();
 }
 
+function obtenerFechaDoc(r: ReporteFlotaDoc, fallback = ''): string {
+  return r.fechaIso || r.fechaOperacion || fallback;
+}
+
+function obtenerTimestampOrden(val: ReporteFlotaDoc['creadoEn']): string {
+  if (!val) return '';
+  if (typeof val === 'string') return val;
+  if (typeof val === 'object' && typeof val.toDate === 'function') {
+    return val.toDate().toISOString();
+  }
+  return String(val);
+}
+
 function aplicaCicloLavadoCada3Dias(fechaIso?: string, cierre?: ReporteFlotaDoc): boolean {
   if (typeof cierre?.aplicaLavadoCada3Dias === 'boolean') {
     return cierre.aplicaLavadoCada3Dias;
   }
-  const base = fechaIso || cierre?.fechaIso || obtenerFechaHoyIso();
+  const base = fechaIso || cierre?.fechaIso || cierre?.fechaOperacion || obtenerFechaHoyIso();
   const partes = base.split('-').map(Number);
   if (partes.length === 3 && !partes.some(Number.isNaN)) {
     const fechaUtc = new Date(Date.UTC(partes[0], partes[1] - 1, partes[2]));
@@ -171,6 +184,7 @@ export default function ReportesFlotaPage() {
   const [unidadFiltro, setUnidadFiltro] = useState<string>('');
   const [choferFiltro, setChoferFiltro] = useState<string>('');
   const [pestana, setPestana] = useState<PestanaAuditoria>('revisiones');
+  const [avisoAuditoria, setAvisoAuditoria] = useState<string>('');
 
   const [reportes, setReportes] = useState<ReporteFlotaDoc[]>([]);
   const [unidades, setUnidades] = useState<Unidad[]>([]);
@@ -227,7 +241,9 @@ export default function ReportesFlotaPage() {
 
     const unsub = onSnapshot(q, (snap) => {
       const lista = snap.docs.map((d) => ({ id: d.id, ...d.data() } as ReporteFlotaDoc));
-      lista.sort((a, b) => (b.creadoEn || '').localeCompare(a.creadoEn || ''));
+      lista.sort((a, b) =>
+        obtenerTimestampOrden(b.creadoEn).localeCompare(obtenerTimestampOrden(a.creadoEn))
+      );
       setReportes(lista);
     });
 
@@ -288,10 +304,14 @@ export default function ReportesFlotaPage() {
   );
 
   const generarPdfCierre = (cierre: ReporteFlotaDoc) => {
-    const fechaDoc = cierre.fechaIso || fechaConsulta || obtenerFechaHoyIso();
+    setAvisoAuditoria('');
+    const fechaDoc = obtenerFechaDoc(cierre, fechaConsulta || obtenerFechaHoyIso());
+    const nomCierre = (cierre.unidadNombre || '').trim().toLowerCase();
+
     const mismaUnidad = (item: ReporteFlotaDoc) => {
       if (cierre.unidadId && item.unidadId) return item.unidadId === cierre.unidadId;
-      return (item.unidadNombre || '') === (cierre.unidadNombre || '');
+      const nomItem = (item.unidadNombre || '').trim().toLowerCase();
+      return Boolean(nomCierre && nomItem && nomCierre === nomItem);
     };
 
     const revDia = revisiones.find(mismaUnidad);
@@ -489,7 +509,12 @@ export default function ReportesFlotaPage() {
 </html>`;
 
     const ventana = window.open('', '_blank', 'width=820,height=900');
-    if (!ventana) return;
+    if (!ventana) {
+      setAvisoAuditoria(
+        'El navegador bloqueó la ventana emergente para generar el PDF. Permite ventanas emergentes en este sitio e inténtalo de nuevo.'
+      );
+      return;
+    }
     ventana.document.open();
     ventana.document.write(html);
     ventana.document.close();
@@ -523,7 +548,7 @@ export default function ReportesFlotaPage() {
     };
 
     const filas = reportesFiltrados.map((r) => [
-      r.fechaIso || fechaConsulta,
+      obtenerFechaDoc(r, fechaConsulta),
       r.horaTexto || '',
       normalizarTipo(r),
       r.unidadNombre || '',
@@ -623,6 +648,19 @@ export default function ReportesFlotaPage() {
       </header>
 
       <main className="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
+        {avisoAuditoria && (
+          <div className="bg-amber-500/15 border border-amber-500/40 text-amber-200 rounded-2xl px-4 py-3 text-xs flex items-center justify-between gap-3">
+            <span>{avisoAuditoria}</span>
+            <button
+              type="button"
+              onClick={() => setAvisoAuditoria('')}
+              className="text-amber-300 hover:text-white font-bold"
+            >
+              Cerrar
+            </button>
+          </div>
+        )}
+
         {/* Filtros */}
         <section className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
           <div>
@@ -1251,7 +1289,7 @@ export default function ReportesFlotaPage() {
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {cierresDia.map((cierre) => {
-                  const fechaDoc = cierre.fechaIso || fechaConsulta || obtenerFechaHoyIso();
+                  const fechaDoc = obtenerFechaDoc(cierre, fechaConsulta || obtenerFechaHoyIso());
                   const incluyeLavado = aplicaCicloLavadoCada3Dias(fechaDoc, cierre);
 
                   return (
