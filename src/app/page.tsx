@@ -23,6 +23,7 @@ import {
   Monitor,
   Eye,
   ShieldCheck,
+  ClipboardCheck,
   Settings,
   Bell,
   ChevronRight,
@@ -77,6 +78,13 @@ const MODULOS_DISPONIBLES: ModuloCard[] = [
     icon: ShieldCheck,
   },
   {
+    id: 'reportes_flota',
+    titulo: 'Auditoría Diaria de Unidades',
+    descripcion: 'Revisiones de niveles, tickets de gasolina, cierres de día y evidencia de limpieza',
+    href: '/reportes-flota',
+    icon: ClipboardCheck,
+  },
+  {
     id: 'catalogos',
     titulo: 'Catálogos y Reporte Diario',
     descripcion: 'Administrar unidades, choferes y descargar Excel del día',
@@ -90,6 +98,7 @@ const RUTA_POR_MODULO: Record<ModuloApp, string> = {
   monitor: '/monitor',
   monitor_flota: '/monitor-flota',
   flota: '/flota',
+  reportes_flota: '/reportes-flota',
   chofer: '/chofer',
   catalogos: '/catalogos',
 };
@@ -181,9 +190,17 @@ export default function HomePage() {
     );
   }
 
-  const modulosPermitidos = MODULOS_DISPONIBLES.filter((m) =>
-    tieneAcceso(m.id)
-  );
+  const modulosPermitidos = MODULOS_DISPONIBLES.filter((m) => {
+    if (m.id === 'reportes_flota') {
+      return (
+        perfil.rolBase === 'sistemas' ||
+        perfil.rolBase === 'admin' ||
+        tieneAcceso('reportes_flota') ||
+        tieneAcceso('flota')
+      );
+    }
+    return tieneAcceso(m.id);
+  });
 
   return (
     <div className="relative min-h-screen bg-slate-950 text-white overflow-hidden">

@@ -42,6 +42,7 @@ export type ModuloApp =
   | 'monitor'
   | 'monitor_flota'
   | 'flota'
+  | 'reportes_flota'
   | 'chofer'
   | 'catalogos';
 

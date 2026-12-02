@@ -48,6 +48,11 @@ import {
   ShieldCheck,
   Wrench,
   Route,
+  Sparkles,
+  Loader2,
+  Lock,
+  CalendarClock,
+  Box,
 } from 'lucide-react';
 
 interface CargaDoc {
@@ -80,6 +85,7 @@ type UnidadExtendida = Unidad & {
   tipo?: string;
   color?: string;
   anio?: string | number | null;
+  tieneCaja?: boolean;
 };
 
 interface InfoUnidadEnRuta {
@@ -90,11 +96,59 @@ interface InfoUnidadEnRuta {
   destino?: string;
 }
 
+interface RegistroLimpiezaDoc {
+  id: string;
+  unidadId?: string;
+  unidadNombre?: string;
+  choferId?: string;
+  choferNombre?: string;
+  fechaIso?: string;
+  creadoEn?: string;
+  fechaProximoLavado?: string;
+  incluyeLavadoUnidad?: boolean;
+  incluyeLimpiezaCaja?: boolean;
+  unidadConCaja?: boolean;
+  fotoInterior?: string;
+  fotoExterior?: string;
+  fotoCaja?: string;
+  fotoLimpieza?: string;
+}
+
+type NivelTanque = 'VACIO' | '1/4' | '1/2' | '3/4' | 'LLENO';
+type TipoCapturaLavado = 'interior' | 'exterior' | 'caja';
+
 const CLAVE_CHOFER_STORAGE = 'chofer-seleccionado-bravo';
 const CLAVE_UNIDAD_STORAGE = 'unidad-seleccionada-bravo';
 
 function obtenerFechaHoyIso(): string {
   return new Date().toLocaleDateString('en-CA');
+}
+
+function sumarDiasIso(fechaIso: string, dias: number): string {
+  const [y, m, d] = fechaIso.split('-').map(Number);
+  if (!y || !m || !d) return fechaIso;
+  const dt = new Date(y, m - 1, d);
+  dt.setDate(dt.getDate() + dias);
+  return dt.toLocaleDateString('en-CA');
+}
+
+function diferenciaDiasIso(desdeIso: string, hastaIso: string): number {
+  const [y1, m1, d1] = desdeIso.split('-').map(Number);
+  const [y2, m2, d2] = hastaIso.split('-').map(Number);
+  if (!y1 || !m1 || !d1 || !y2 || !m2 || !d2) return 0;
+  const utc1 = Date.UTC(y1, m1 - 1, d1);
+  const utc2 = Date.UTC(y2, m2 - 1, d2);
+  return Math.round((utc2 - utc1) / (1000 * 60 * 60 * 24));
+}
+
+function formatearFechaCortaEs(fechaIso: string): string {
+  const [y, m, d] = fechaIso.split('-').map(Number);
+  if (!y || !m || !d) return fechaIso;
+  return new Date(y, m - 1, d).toLocaleDateString('es-MX', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
 }
 
 function obtenerHoraActualTexto(): string {
@@ -117,6 +171,58 @@ function coincideNombre(a?: string, b?: string): boolean {
   const nb = normalizarTexto(b);
   if (!na || !nb) return false;
   return na === nb;
+}
+
+function unidadTieneCajaOBatea(u?: UnidadExtendida | null): boolean {
+  if (!u) return false;
+  if (typeof u.tieneCaja === 'boolean') return u.tieneCaja;
+  const texto = normalizarTexto(
+    [
+      obtenerTituloUnidad(u),
+      u.nombre,
+      u.tipo,
+      u.modelo,
+      u.submarca,
+      u.version,
+      u.descripcion,
+    ]
+      .filter(Boolean)
+      .join(' ')
+  );
+  if (!texto) return false;
+  if (
+    texto.includes('sedan') ||
+    texto.includes('aveo') ||
+    texto.includes('tsuru') ||
+    texto.includes('march')
+  ) {
+    return false;
+  }
+  const palabrasCaja = [
+    'caja',
+    'batea',
+    'thermo',
+    'refrigerad',
+    'redilas',
+    'estacas',
+    'furgon',
+    'panel',
+    'van',
+    'camion',
+    'camioneta',
+    'pickup',
+    'pick up',
+    'np300',
+    'hilux',
+    'ranger',
+    'isuzu',
+    'hino',
+    '3.5',
+    '3 1/2',
+    'torton',
+    'rabon',
+  ];
+  return palabrasCaja.some((p) => texto.includes(p));
 }
 
 function obtenerUnidadDeCarga(cg: CargaDoc): string {
@@ -236,7 +342,7 @@ function extraerIdUnidadDeQr(textoCrudo: string): string {
   return limpio;
 }
 
-function comprimirFotoDano(file: File, maxDim = 800, calidad = 0.65): Promise<string> {
+function comprimirImagen(file: File, maxDim = 900, calidad = 0.68): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -284,8 +390,17 @@ function ContenidoChofer() {
   const [perfilesUsuario, setPerfilesUsuario] = useState<PerfilUsuario[]>([]);
   const [usuarioAuth, setUsuarioAuth] = useState<{ uid: string; email: string } | null>(null);
   const [revisionesHoy, setRevisionesHoy] = useState<
-    Array<{ unidadId?: string; unidadNombre?: string; kilometraje?: number | null }>
+    Array<{
+      unidadId?: string;
+      unidadNombre?: string;
+      choferId?: string;
+      choferNombre?: string;
+      kilometraje?: number | null;
+      creadoEn?: string;
+    }>
   >([]);
+  const [cierresHoyDocs, setCierresHoyDocs] = useState<Array<Record<string, unknown>>>([]);
+  const [historialLimpieza, setHistorialLimpieza] = useState<RegistroLimpiezaDoc[]>([]);
 
   const [choferId, setChoferId] = useState<string>('');
   const [unidadId, setUnidadId] = useState<string>('');
@@ -299,8 +414,9 @@ function ContenidoChofer() {
   const aplicoPredeterminadoChoferRef = useRef<string>('');
   const seleccionManualUnidadRef = useRef<boolean>(false);
   const bloqueRevisionRef = useRef<HTMLDivElement | null>(null);
+  const sincronizoCasillaCajaRef = useRef<string>('');
 
-  const [pestana, setPestana] = useState<'ruta' | 'gasolina' | 'cierre'>('ruta');
+  const [pestana, setPestana] = useState<'ruta' | 'gasolina' | 'lavado' | 'cierre'>('ruta');
   const [mensajeEstado, setMensajeEstado] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [ocupado, setOcupado] = useState(false);
@@ -343,32 +459,51 @@ function ContenidoChofer() {
 
   const [destinoSinRemision, setDestinoSinRemision] = useState<string>('');
 
+  // Revisión de niveles + foto tablero obligatoria
   const [forzarRevisionSalida, setForzarRevisionSalida] = useState<boolean>(false);
   const [kmInicialHoy, setKmInicialHoy] = useState<number | null>(null);
-  const [nivelCombustibleSalida, setNivelCombustibleSalida] = useState<
-    'VACIO' | '1/4' | '1/2' | '3/4' | 'LLENO'
-  >('3/4');
+  const [nivelCombustibleSalida, setNivelCombustibleSalida] = useState<NivelTanque>('3/4');
   const [aceite, setAceite] = useState<NivelRevision>('OK');
   const [anticongelante, setAnticongelante] = useState<NivelRevision>('OK');
   const [llantas, setLlantas] = useState<NivelRevision>('OK');
   const [limpiezaSalida, setLimpiezaSalida] = useState<NivelRevision>('OK');
   const [kilometrajeSalida, setKilometrajeSalida] = useState<string>('');
   const [observacionesSalida, setObservacionesSalida] = useState<string>('');
+  const [fotoTableroSalida, setFotoTableroSalida] = useState<string>('');
+  const [procesandoFotoTableroSalida, setProcesandoFotoTableroSalida] = useState<boolean>(false);
 
+  // Gasolina con IA y nivel del tanque (sin odómetro)
   const [litros, setLitros] = useState<string>('');
   const [monto, setMonto] = useState<string>('');
-  const [odometro, setOdometro] = useState<string>('');
+  const [nivelCombustibleGasolina, setNivelCombustibleGasolina] = useState<NivelTanque>('LLENO');
   const [notasGasolina, setNotasGasolina] = useState<string>('');
+  const [fotoTicketGas, setFotoTicketGas] = useState<string>('');
+  const [leyendoTicketIa, setLeyendoTicketIa] = useState<boolean>(false);
+  const [avisoIaTicket, setAvisoIaTicket] = useState<string>('');
 
-  const [nivelCombustibleCierre, setNivelCombustibleCierre] = useState<
-    'VACIO' | '1/4' | '1/2' | '3/4' | 'LLENO'
-  >('1/2');
+  // Lavado / limpieza (Casilla "Unidad con caja" + Interior, Exterior y Caja en vivo)
+  const [unidadConCajaMarcada, setUnidadConCajaMarcada] = useState<boolean>(false);
+  const [fotoInteriorCamara, setFotoInteriorCamara] = useState<string>('');
+  const [fotoExteriorCamara, setFotoExteriorCamara] = useState<string>('');
+  const [fotoCajaCamara, setFotoCajaCamara] = useState<string>('');
+  const [comentarioLimpieza, setComentarioLimpieza] = useState<string>('');
+  const [camaraLavadoObjetivo, setCamaraLavadoObjetivo] = useState<TipoCapturaLavado | null>(
+    null
+  );
+  const [errorCamaraLavado, setErrorCamaraLavado] = useState<string>('');
+  const videoLavadoRef = useRef<HTMLVideoElement | null>(null);
+  const streamLavadoRef = useRef<MediaStream | null>(null);
+
+  // Cierre de día + foto tablero obligatoria
+  const [nivelCombustibleCierre, setNivelCombustibleCierre] = useState<NivelTanque>('1/2');
   const [kilometrajeCierre, setKilometrajeCierre] = useState<string>('');
   const [limpiezaEntrega, setLimpiezaEntrega] = useState<'LIMPIA' | 'REQUIERE_LAVADO'>('LIMPIA');
   const [tieneGolpeODano, setTieneGolpeODano] = useState<boolean>(false);
   const [descripcionDano, setDescripcionDano] = useState<string>('');
   const [fotoDano, setFotoDano] = useState<string>('');
   const [procesandoFotoDano, setProcesandoFotoDano] = useState<boolean>(false);
+  const [fotoTableroCierre, setFotoTableroCierre] = useState<string>('');
+  const [procesandoFotoTableroCierre, setProcesandoFotoTableroCierre] = useState<boolean>(false);
   const [jornadaCerradaInfo, setJornadaCerradaInfo] = useState<{
     hora: string;
     unidad: string;
@@ -435,6 +570,10 @@ function ContenidoChofer() {
       collection(db, coleccion('reportes_flota')),
       where('fechaIso', '==', hoyIso)
     );
+    const qLimpiezas = query(
+      collection(db, coleccion('reportes_flota')),
+      where('tipo', '==', 'EVIDENCIA_LIMPIEZA')
+    );
 
     const unsubC = onSnapshot(qChoferes, (snap) => {
       const lista = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Chofer));
@@ -472,15 +611,32 @@ function ContenidoChofer() {
     });
 
     const unsubRep = onSnapshot(qReportesHoy, (snap) => {
-      const revs = snap.docs
-        .map((d) => d.data())
+      const allHoy = snap.docs.map((d) => d.data() as Record<string, unknown>);
+      const revs = allHoy
         .filter((r) => (r.tipo || r.tipoReporte) === 'REVISION_SALIDA')
         .map((r) => ({
           unidadId: r.unidadId as string | undefined,
           unidadNombre: r.unidadNombre as string | undefined,
+          choferId: r.choferId as string | undefined,
+          choferNombre: r.choferNombre as string | undefined,
           kilometraje: typeof r.kilometraje === 'number' ? r.kilometraje : null,
+          creadoEn: typeof r.creadoEn === 'string' ? r.creadoEn : '',
         }));
       setRevisionesHoy(revs);
+
+      const cierres = allHoy.filter(
+        (r) => String(r.tipo || r.tipoReporte || '').toUpperCase() === 'CIERRE_DIA'
+      );
+      setCierresHoyDocs(cierres);
+    });
+
+    const unsubLim = onSnapshot(qLimpiezas, (snap) => {
+      const lista = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<RegistroLimpiezaDoc, 'id'>),
+      }));
+      lista.sort((a, b) => String(b.creadoEn || '').localeCompare(String(a.creadoEn || '')));
+      setHistorialLimpieza(lista);
     });
 
     return () => {
@@ -490,6 +646,7 @@ function ContenidoChofer() {
       unsubCr();
       unsubUsr();
       unsubRep();
+      unsubLim();
     };
   }, []);
 
@@ -538,7 +695,80 @@ function ContenidoChofer() {
     [choferes, choferId]
   );
 
-  // Unidades que están EN RUTA por OTRO chofer (nunca bloquea una ruta iniciada por Patio para el chofer actual)
+  // Bloqueo de viajes en cualquier unidad si el chofer ya cerró el día hoy
+  const jornadaCerradaHoy = useMemo(() => {
+    const nombreReferencia = choferActual?.nombre || perfilActual?.nombre || '';
+    const idReferencia = choferActual?.id || perfilActual?.choferId || '';
+    if (!nombreReferencia && !idReferencia) return false;
+
+    return cierresHoyDocs.some((r) => {
+      if (idReferencia && r.choferId && String(r.choferId) === idReferencia) {
+        return true;
+      }
+      return coincideNombre(String(r.choferNombre || ''), nombreReferencia);
+    });
+  }, [cierresHoyDocs, choferActual, perfilActual]);
+
+  // Unidad con la que el chofer inició su jornada hoy
+  const unidadInicioJornada = useMemo<UnidadExtendida | null>(() => {
+    const nombreRef = choferActual?.nombre || perfilActual?.nombre || '';
+    const idRef = choferActual?.id || perfilActual?.choferId || '';
+    if (!nombreRef && !idRef) return null;
+
+    const revChofer = revisionesHoy.find((r) => {
+      if (idRef && r.choferId) return r.choferId === idRef;
+      return coincideNombre(r.choferNombre, nombreRef);
+    });
+
+    if (revChofer) {
+      const uRev =
+        (revChofer.unidadId
+          ? unidades.find((u) => u.id === revChofer.unidadId)
+          : undefined) ||
+        unidades.find(
+          (u) =>
+            normalizarTexto(obtenerTituloUnidad(u)) ===
+              normalizarTexto(revChofer.unidadNombre) ||
+            normalizarTexto(u.nombre) === normalizarTexto(revChofer.unidadNombre)
+        );
+      if (uRev) return uRev;
+    }
+
+    const hoyIso = obtenerFechaHoyIso();
+    const cargaChoferHoy = cargas.find((cg) => {
+      const fechaDoc = cg.fechaOperacion || cg.fechaIso;
+      if (fechaDoc && fechaDoc !== hoyIso) return false;
+      if (normalizarTexto(cg.estado) === 'cancelada') return false;
+      const nombreCh = obtenerChoferDeCarga(cg);
+      const esDelChofer =
+        (idRef && cg.choferId === idRef) || coincideNombre(nombreCh, nombreRef);
+      return esDelChofer && Boolean(cg.unidadId || obtenerUnidadDeCarga(cg));
+    });
+
+    if (cargaChoferHoy) {
+      const uCarga =
+        (cargaChoferHoy.unidadId
+          ? unidades.find((u) => u.id === cargaChoferHoy.unidadId)
+          : undefined) ||
+        unidades.find((u) =>
+          cargaPerteneceAUnidadExacta(cargaChoferHoy, u, unidades)
+        );
+      if (uCarga) return uCarga;
+    }
+
+    return null;
+  }, [revisionesHoy, cargas, unidades, choferActual, perfilActual]);
+
+  useEffect(() => {
+    if (pestana === 'cierre' && unidadInicioJornada) {
+      setCambiandoUnidad(false);
+      if (unidadId !== unidadInicioJornada.id) {
+        setUnidadId(unidadInicioJornada.id);
+        window.localStorage.setItem(CLAVE_UNIDAD_STORAGE, unidadInicioJornada.id);
+      }
+    }
+  }, [pestana, unidadInicioJornada, unidadId]);
+
   const mapaUnidadesEnRutaOtroChofer = useMemo(() => {
     const mapa = new Map<string, InfoUnidadEnRuta>();
     const hoyIso = obtenerFechaHoyIso();
@@ -717,7 +947,6 @@ function ContenidoChofer() {
     }
   }, [unidadQueryParam, bloquearNombreChofer, unidadId]);
 
-  // Sincroniza automáticamente la unidad cuando Patio asigna o inicia una ruta para el chofer actual
   useEffect(() => {
     if (choferes.length === 0 || unidades.length === 0) return;
 
@@ -781,6 +1010,70 @@ function ContenidoChofer() {
     resolverUnidadParaChofer,
   ]);
 
+  const detenerCamaraLavado = useCallback(() => {
+    if (streamLavadoRef.current) {
+      streamLavadoRef.current.getTracks().forEach((track) => track.stop());
+      streamLavadoRef.current = null;
+    }
+    setCamaraLavadoObjetivo(null);
+  }, []);
+
+  useEffect(() => {
+    if (pestana !== 'lavado') {
+      detenerCamaraLavado();
+    }
+    return () => detenerCamaraLavado();
+  }, [pestana, detenerCamaraLavado]);
+
+  const abrirCamaraLavadoEnVivo = async (objetivo: TipoCapturaLavado) => {
+    setErrorCamaraLavado('');
+    try {
+      detenerCamaraLavado();
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false,
+      });
+      streamLavadoRef.current = stream;
+      setCamaraLavadoObjetivo(objetivo);
+      window.setTimeout(() => {
+        if (videoLavadoRef.current) {
+          videoLavadoRef.current.srcObject = stream;
+          videoLavadoRef.current.play().catch(() => {});
+        }
+      }, 60);
+    } catch {
+      setErrorCamaraLavado(
+        'No se pudo abrir la cámara en vivo. Revisa los permisos del navegador para tomar la foto en tiempo real.'
+      );
+      setCamaraLavadoObjetivo(null);
+    }
+  };
+
+  const capturarFotoLavadoEnVivo = () => {
+    const video = videoLavadoRef.current;
+    if (!video || !camaraLavadoObjetivo) return;
+    const w = video.videoWidth || 1280;
+    const h = video.videoHeight || 720;
+    const maxDim = 900;
+    const escala = Math.min(1, maxDim / Math.max(w, h));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(w * escala);
+    canvas.height = Math.round(h * escala);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.68);
+
+    if (camaraLavadoObjetivo === 'interior') {
+      setFotoInteriorCamara(dataUrl);
+    } else if (camaraLavadoObjetivo === 'exterior') {
+      setFotoExteriorCamara(dataUrl);
+    } else if (camaraLavadoObjetivo === 'caja') {
+      setFotoCajaCamara(dataUrl);
+    }
+    detenerCamaraLavado();
+  };
+
   const handleSeleccionarChofer = (nuevoChoferId: string) => {
     if (bloquearNombreChofer) return;
 
@@ -814,6 +1107,10 @@ function ContenidoChofer() {
 
   const handleSeleccionarUnidad = useCallback(
     (nuevaUnidadId: string, origen: 'QR' | 'MANUAL' = 'MANUAL') => {
+      if (pestana === 'cierre' && unidadInicioJornada && nuevaUnidadId !== unidadInicioJornada.id) {
+        return;
+      }
+
       if (!nuevaUnidadId) {
         seleccionManualUnidadRef.current = false;
         setUnidadId('');
@@ -858,6 +1155,8 @@ function ContenidoChofer() {
       }
     },
     [
+      pestana,
+      unidadInicioJornada,
       unidades,
       obtenerInfoUnidadEnRuta,
       choferes,
@@ -872,10 +1171,128 @@ function ContenidoChofer() {
     [unidades, unidadId]
   );
 
+  const unidadParaCierre = useMemo(
+    () => unidadInicioJornada || unidadActual,
+    [unidadInicioJornada, unidadActual]
+  );
+
   const tituloUnidadActual = useMemo(
     () => (unidadActual ? obtenerTituloUnidad(unidadActual) : ''),
     [unidadActual]
   );
+
+  const tituloUnidadCierre = useMemo(
+    () => (unidadParaCierre ? obtenerTituloUnidad(unidadParaCierre) : ''),
+    [unidadParaCierre]
+  );
+
+  const unidadActualTieneCaja = useMemo(
+    () => unidadTieneCajaOBatea(unidadActual),
+    [unidadActual]
+  );
+
+  const unidadCierreTieneCaja = useMemo(
+    () => unidadTieneCajaOBatea(unidadParaCierre),
+    [unidadParaCierre]
+  );
+
+  // Sincronizar casilla "Unidad con caja" al cambiar de unidad, respetando si ya la marcó o si ya tiene registro hoy
+  useEffect(() => {
+    if (!unidadActual) return;
+    if (sincronizoCasillaCajaRef.current === unidadActual.id) return;
+    sincronizoCasillaCajaRef.current = unidadActual.id;
+
+    const hoyIso = obtenerFechaHoyIso();
+    const tieneRegistroCajaHoy = historialLimpieza.some(
+      (r) =>
+        r.fechaIso === hoyIso &&
+        (r.unidadConCaja === true ||
+          r.incluyeLimpiezaCaja === true ||
+          Boolean(r.fotoCaja)) &&
+        ((r.unidadId && r.unidadId === unidadActual.id) ||
+          (!r.unidadId &&
+            (normalizarTexto(r.unidadNombre) === normalizarTexto(tituloUnidadActual) ||
+              normalizarTexto(r.unidadNombre) === normalizarTexto(unidadActual.nombre))))
+    );
+
+    setUnidadConCajaMarcada(unidadActualTieneCaja || tieneRegistroCajaHoy);
+  }, [unidadActual, tituloUnidadActual, unidadActualTieneCaja, historialLimpieza]);
+
+  const exigeCajaEnActual = unidadConCajaMarcada || unidadActualTieneCaja;
+  const exigeCajaEnCierre = unidadCierreTieneCaja || unidadConCajaMarcada;
+
+  // Historial de lavado y limpieza de la unidad actual (ciclo de 3 días + caja diaria)
+  const estadoLavadoUnidad = useMemo(() => {
+    const hoyIso = obtenerFechaHoyIso();
+    if (!unidadActual) {
+      return {
+        ultimoLavadoGeneral: null as RegistroLimpiezaDoc | null,
+        fechaProximoLavado: null as string | null,
+        diasRestantes: null as number | null,
+        requiereLavadoGeneralHoy: false,
+        cajaLimpiaHoy: false,
+      };
+    }
+
+    const registrosUnidad = historialLimpieza.filter(
+      (reg) =>
+        (reg.unidadId && reg.unidadId === unidadActual.id) ||
+        (!reg.unidadId &&
+          (normalizarTexto(reg.unidadNombre) === normalizarTexto(tituloUnidadActual) ||
+            normalizarTexto(reg.unidadNombre) === normalizarTexto(unidadActual.nombre)))
+    );
+
+    const ultimoGeneral =
+      registrosUnidad.find(
+        (r) =>
+          r.incluyeLavadoUnidad === true ||
+          Boolean(r.fotoInterior || r.fotoExterior) ||
+          (!r.fotoCaja && Boolean(r.fotoLimpieza))
+      ) || null;
+
+    let fechaProximo: string | null = null;
+    let diasRestantes: number | null = null;
+    let requiereHoy = true;
+
+    if (ultimoGeneral?.fechaIso) {
+      fechaProximo =
+        ultimoGeneral.fechaProximoLavado || sumarDiasIso(ultimoGeneral.fechaIso, 3);
+      diasRestantes = diferenciaDiasIso(hoyIso, fechaProximo);
+      requiereHoy = diasRestantes <= 0;
+    }
+
+    const cajaLimpiaHoy = registrosUnidad.some(
+      (r) =>
+        r.fechaIso === hoyIso &&
+        (r.incluyeLimpiezaCaja === true || Boolean(r.fotoCaja))
+    );
+
+    return {
+      ultimoLavadoGeneral: ultimoGeneral,
+      fechaProximoLavado: fechaProximo,
+      diasRestantes,
+      requiereLavadoGeneralHoy: requiereHoy,
+      cajaLimpiaHoy,
+    };
+  }, [historialLimpieza, unidadActual, tituloUnidadActual]);
+
+  // Verifica si la unidad de cierre (con caja/batea) ya tiene su limpieza de caja subida hoy
+  const cajaCierreLimpiaHoy = useMemo(() => {
+    if (!unidadParaCierre) return false;
+    if (!exigeCajaEnCierre) return true;
+    const hoyIso = obtenerFechaHoyIso();
+    const tituloCierre = obtenerTituloUnidad(unidadParaCierre);
+
+    return historialLimpieza.some(
+      (r) =>
+        r.fechaIso === hoyIso &&
+        (r.incluyeLimpiezaCaja === true || Boolean(r.fotoCaja)) &&
+        ((r.unidadId && r.unidadId === unidadParaCierre.id) ||
+          (!r.unidadId &&
+            (normalizarTexto(r.unidadNombre) === normalizarTexto(tituloCierre) ||
+              normalizarTexto(r.unidadNombre) === normalizarTexto(unidadParaCierre.nombre))))
+    );
+  }, [historialLimpieza, unidadParaCierre, exigeCajaEnCierre]);
 
   const revisionUnidadActual = useMemo(() => {
     if (!unidadActual) return null;
@@ -994,7 +1411,7 @@ function ContenidoChofer() {
     }
   };
 
-const cargasActivasVisibles = useMemo(() => {
+  const cargasActivasVisibles = useMemo(() => {
     const hoyIso = obtenerFechaHoyIso();
     const abiertasHoy = cargas.filter((cg) => {
       if (!esCargaAbierta(cg.estado)) return false;
@@ -1020,6 +1437,21 @@ const cargasActivasVisibles = useMemo(() => {
     );
   }, [cargas, choferActual, unidadActual, unidades]);
 
+  const handleFotoTableroSalida = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      setProcesandoFotoTableroSalida(true);
+      const comprimida = await comprimirImagen(file, 900, 0.68);
+      setFotoTableroSalida(comprimida);
+    } catch (err) {
+      mostrarError(err instanceof Error ? err.message : 'No se pudo procesar la foto del tablero.');
+    } finally {
+      setProcesandoFotoTableroSalida(false);
+      e.target.value = '';
+    }
+  };
+
   const guardarSoloRevision = async () => {
     if (ocupado) return;
     if (!choferActual) {
@@ -1034,6 +1466,14 @@ const cargasActivasVisibles = useMemo(() => {
     const kmNum = kilometrajeSalida ? Number(kilometrajeSalida) : null;
     if (!kmNum || kmNum <= 0) {
       mostrarError('Ingresa el kilometraje inicial de la unidad para guardar la revisión.', true);
+      return;
+    }
+
+    if (!fotoTableroSalida) {
+      mostrarError(
+        'La foto del tablero es obligatoria para guardar la revisión de niveles.',
+        true
+      );
       return;
     }
 
@@ -1055,6 +1495,7 @@ const cargasActivasVisibles = useMemo(() => {
         limpieza: limpiezaSalida,
         kilometraje: kmNum,
         observaciones: observacionesSalida.trim(),
+        fotoTableroSalida,
         fechaIso: obtenerFechaHoyIso(),
         fechaOperacion: obtenerFechaHoyIso(),
         horaTexto: obtenerHoraActualTexto(),
@@ -1062,9 +1503,10 @@ const cargasActivasVisibles = useMemo(() => {
       });
 
       setKmInicialHoy(kmNum);
+      setFotoTableroSalida('');
       setForzarRevisionSalida(false);
       setObservacionesSalida('');
-      mostrarAviso(`Revisión de niveles guardada para ${tituloUnidadActual}.`);
+      mostrarAviso(`Revisión y foto de tablero guardadas para ${tituloUnidadActual}.`);
     } catch (err) {
       mostrarError(
         `No se pudo guardar la revisión: ${err instanceof Error ? err.message : 'Error desconocido'}`
@@ -1076,6 +1518,12 @@ const cargasActivasVisibles = useMemo(() => {
 
   const iniciarRutaSinRemision = async () => {
     if (ocupado) return;
+    if (jornadaCerradaHoy) {
+      mostrarError(
+        'Ya cerraste tu jornada el día de hoy. No puedes iniciar viajes en ninguna unidad.'
+      );
+      return;
+    }
     if (!choferActual) {
       mostrarError('Tu usuario aún no tiene un chofer vinculado.');
       return;
@@ -1093,7 +1541,7 @@ const cargasActivasVisibles = useMemo(() => {
 
     if (!salidaEnviadaHoy) {
       mostrarError(
-        'Completa y guarda primero la revisión de niveles y kilometraje antes de iniciar ruta.',
+        'Completa y guarda primero la revisión de niveles, kilometraje y foto del tablero antes de iniciar ruta.',
         true
       );
       return;
@@ -1105,8 +1553,6 @@ const cargasActivasVisibles = useMemo(() => {
       const ahoraIso = new Date().toISOString();
       const modeloUnidad = obtenerDetalleModeloUnidad(unidadActual);
 
-      // Busca cualquier carga abierta de hoy del chofer o unidad para nunca duplicar
-      // y respetar si Patio ya inició la ruta (EN_RUTA).
       const cargaAbiertaUnidad = cargas.find((cg) => {
         if (!esCargaAbierta(cg.estado)) return false;
         const fechaDoc = cg.fechaOperacion || cg.fechaIso;
@@ -1185,8 +1631,13 @@ const cargasActivasVisibles = useMemo(() => {
 
   const iniciarRutaExistente = async (carga: CargaDoc) => {
     if (ocupado) return;
+    if (jornadaCerradaHoy) {
+      mostrarError(
+        'Ya cerraste tu jornada el día de hoy. No puedes iniciar viajes en ninguna unidad.'
+      );
+      return;
+    }
 
-    // Si Patio ya inició la ruta, el chofer no puede iniciarla ni re-iniciarla
     if (esCargaEnRuta(carga.estado)) {
       mostrarError(
         `Patio ya inició esta ruta para ${
@@ -1206,7 +1657,7 @@ const cargasActivasVisibles = useMemo(() => {
 
     if (!salidaEnviadaHoy) {
       mostrarError(
-        'Completa y guarda primero la revisión de niveles y kilometraje antes de iniciar ruta.',
+        'Completa y guarda primero la revisión de niveles, kilometraje y foto del tablero antes de iniciar ruta.',
         true
       );
       return;
@@ -1244,7 +1695,6 @@ const cargasActivasVisibles = useMemo(() => {
   const finalizarRuta = async (carga: CargaDoc) => {
     if (ocupado) return;
 
-    // Bloquea finalizar si aún no se ha guardado la revisión de niveles de hoy
     if (!salidaEnviadaHoy) {
       mostrarError(
         'No puedes finalizar la ruta todavía: primero revisa y guarda los niveles y kilometraje de la unidad.',
@@ -1267,6 +1717,41 @@ const cargasActivasVisibles = useMemo(() => {
       );
     } finally {
       setOcupado(false);
+    }
+  };
+
+  const handleFotoTicketGasolina = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAvisoIaTicket('');
+    try {
+      const comprimida = await comprimirImagen(file, 1000, 0.72);
+      setFotoTicketGas(comprimida);
+
+      setLeyendoTicketIa(true);
+      const resp = await fetch('/api/leer-ticket-gasolina', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imagenBase64: comprimida }),
+      });
+      const data = await resp.json();
+
+      if (resp.ok) {
+        if (typeof data.litros === 'number') setLitros(String(data.litros));
+        if (typeof data.monto === 'number') setMonto(String(data.monto));
+        if (data.litros !== null || data.monto !== null) {
+          setAvisoIaTicket('Litros y monto detectados del ticket. Revisa antes de guardar.');
+        } else {
+          setAvisoIaTicket('No se detectaron números claros; captura litros y monto a mano.');
+        }
+      } else {
+        setAvisoIaTicket('Lectura IA no disponible; captura litros y monto manualmente.');
+      }
+    } catch {
+      mostrarError('No se pudo procesar la foto del ticket.');
+    } finally {
+      setLeyendoTicketIa(false);
+      e.target.value = '';
     }
   };
 
@@ -1300,8 +1785,9 @@ const cargasActivasVisibles = useMemo(() => {
         choferNombre: choferActual.nombre,
         litros: litrosNum,
         monto: monto ? Number(monto) : null,
-        odometro: odometro ? Number(odometro) : null,
+        nivelCombustibleDespues: nivelCombustibleGasolina,
         notas: notasGasolina.trim(),
+        fotoTicket: fotoTicketGas || '',
         fechaIso: obtenerFechaHoyIso(),
         fechaOperacion: obtenerFechaHoyIso(),
         horaTexto: obtenerHoraActualTexto(),
@@ -1309,8 +1795,9 @@ const cargasActivasVisibles = useMemo(() => {
       });
       setLitros('');
       setMonto('');
-      setOdometro('');
       setNotasGasolina('');
+      setFotoTicketGas('');
+      setAvisoIaTicket('');
       mostrarAviso(`Carga de ${litrosNum} L registrada en ${tituloUnidadActual}.`);
     } catch (err) {
       mostrarError(
@@ -1321,12 +1808,111 @@ const cargasActivasVisibles = useMemo(() => {
     }
   };
 
+  const guardarEvidenciaLimpieza = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (ocupado) return;
+    if (!choferActual) {
+      mostrarError('No se encontró tu perfil de chofer.');
+      return;
+    }
+    if (!unidadActual) {
+      mostrarError('Escanea o selecciona la unidad arriba.');
+      return;
+    }
+
+    const subioInteriorOExterior = Boolean(fotoInteriorCamara || fotoExteriorCamara);
+    const subioAmbosUnidad = Boolean(fotoInteriorCamara && fotoExteriorCamara);
+    const subioCaja = Boolean(unidadConCajaMarcada && fotoCajaCamara);
+
+    if (subioInteriorOExterior && !subioAmbosUnidad) {
+      mostrarError(
+        'Para registrar el lavado de la unidad debes tomar tanto la foto del interior como la del exterior.'
+      );
+      return;
+    }
+
+    if (!subioAmbosUnidad && !subioCaja) {
+      mostrarError(
+        unidadConCajaMarcada
+          ? 'Toma la foto en vivo de la caja (diaria) y/o las fotos de interior y exterior.'
+          : 'Toma las fotos en vivo del interior y exterior de la unidad antes de guardar.'
+      );
+      return;
+    }
+
+    const hoyIso = obtenerFechaHoyIso();
+    const proximoLavado = subioAmbosUnidad ? sumarDiasIso(hoyIso, 3) : null;
+
+    try {
+      setOcupado(true);
+      await addDoc(collection(db, coleccion('reportes_flota')), {
+        tipo: 'EVIDENCIA_LIMPIEZA',
+        tipoReporte: 'EVIDENCIA_LIMPIEZA',
+        unidadId: unidadActual.id,
+        unidadNombre: tituloUnidadActual,
+        unidadModelo: obtenerDetalleModeloUnidad(unidadActual),
+        unidadAnio: unidadActual.anio ?? null,
+        choferId: choferActual.id,
+        choferNombre: choferActual.nombre,
+        unidadConCaja: unidadConCajaMarcada,
+        incluyeLavadoUnidad: subioAmbosUnidad,
+        incluyeLimpiezaCaja: subioCaja,
+        fotoInterior: fotoInteriorCamara || '',
+        fotoExterior: fotoExteriorCamara || '',
+        fotoCaja: subioCaja ? fotoCajaCamara : '',
+        fotoLimpieza: (subioCaja ? fotoCajaCamara : '') || fotoExteriorCamara || fotoInteriorCamara || '',
+        fechaLavado: hoyIso,
+        fechaProximoLavado: proximoLavado,
+        comentarioLimpieza: comentarioLimpieza.trim(),
+        fechaIso: hoyIso,
+        fechaOperacion: hoyIso,
+        horaTexto: obtenerHoraActualTexto(),
+        creadoEn: new Date().toISOString(),
+      });
+
+      setFotoInteriorCamara('');
+      setFotoExteriorCamara('');
+      setFotoCajaCamara('');
+      setComentarioLimpieza('');
+      mostrarAviso(
+        subioAmbosUnidad
+          ? `Evidencia guardada (${formatearFechaCortaEs(hoyIso)}). Próximo lavado de unidad: ${formatearFechaCortaEs(
+              proximoLavado!
+            )}.`
+          : `Evidencia de limpieza diaria de caja guardada para ${tituloUnidadActual}.`
+      );
+    } catch (err) {
+      mostrarError(
+        `No se pudo guardar la evidencia de lavado: ${
+          err instanceof Error ? err.message : 'Error desconocido'
+        }`
+      );
+    } finally {
+      setOcupado(false);
+    }
+  };
+
+  const handleFotoTableroCierre = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      setProcesandoFotoTableroCierre(true);
+      const comprimida = await comprimirImagen(file, 900, 0.68);
+      setFotoTableroCierre(comprimida);
+    } catch (err) {
+      mostrarError(err instanceof Error ? err.message : 'No se pudo procesar la foto del tablero.');
+    } finally {
+      setProcesandoFotoTableroCierre(false);
+      e.target.value = '';
+    }
+  };
+
   const handleFotoDano = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
       setProcesandoFotoDano(true);
-      const comprimida = await comprimirFotoDano(file);
+      const comprimida = await comprimirImagen(file, 800, 0.65);
       setFotoDano(comprimida);
     } catch (err) {
       mostrarError(err instanceof Error ? err.message : 'No se pudo procesar la foto.');
@@ -1343,8 +1929,18 @@ const cargasActivasVisibles = useMemo(() => {
       mostrarError('No se encontró tu perfil de chofer.');
       return;
     }
-    if (!unidadActual) {
+    if (!unidadParaCierre) {
       mostrarError('Escanea o selecciona la unidad que estás entregando.');
+      return;
+    }
+    if (exigeCajaEnCierre && !cajaCierreLimpiaHoy) {
+      mostrarError(
+        'Esta unidad tiene caja: debes subir primero la foto en vivo de la caja limpia en la pestaña "Lavado" antes de cerrar el día.'
+      );
+      return;
+    }
+    if (!fotoTableroCierre) {
+      mostrarError('La foto del tablero final es obligatoria para cerrar el día.');
       return;
     }
     if (tieneGolpeODano && !descripcionDano.trim()) {
@@ -1365,10 +1961,10 @@ const cargasActivasVisibles = useMemo(() => {
       await addDoc(collection(db, coleccion('reportes_flota')), {
         tipo: 'CIERRE_DIA',
         tipoReporte: 'CIERRE_DIA',
-        unidadId: unidadActual.id,
-        unidadNombre: tituloUnidadActual,
-        unidadModelo: obtenerDetalleModeloUnidad(unidadActual),
-        unidadAnio: unidadActual.anio ?? null,
+        unidadId: unidadParaCierre.id,
+        unidadNombre: tituloUnidadCierre,
+        unidadModelo: obtenerDetalleModeloUnidad(unidadParaCierre),
+        unidadAnio: unidadParaCierre.anio ?? null,
         choferId: choferActual.id,
         choferNombre: choferActual.nombre,
         nivelCombustible: nivelCombustibleCierre,
@@ -1379,13 +1975,21 @@ const cargasActivasVisibles = useMemo(() => {
         tieneGolpeODano,
         descripcionDano: tieneGolpeODano ? descripcionDano.trim() : '',
         fotoDano: tieneGolpeODano ? fotoDano : '',
+        fotoTableroCierre,
         fechaIso: obtenerFechaHoyIso(),
         fechaOperacion: obtenerFechaHoyIso(),
         horaTexto: horaCierre,
         creadoEn: new Date().toISOString(),
       });
 
-      for (const cg of cargasActivasVisibles) {
+      const cargasDeUnidadCierre = cargas.filter((cg) => {
+        if (!esCargaAbierta(cg.estado)) return false;
+        const fechaDoc = cg.fechaOperacion || cg.fechaIso;
+        if (fechaDoc && fechaDoc !== obtenerFechaHoyIso()) return false;
+        return cargaPerteneceAUnidadExacta(cg, unidadParaCierre, unidades);
+      });
+
+      for (const cg of cargasDeUnidadCierre) {
         await updateDoc(doc(db, coleccion('cargas'), cg.id), {
           estado: 'FINALIZADA',
           horaRegreso: new Date().toISOString(),
@@ -1393,13 +1997,14 @@ const cargasActivasVisibles = useMemo(() => {
       }
 
       reproducirSonidoChofer('FINALIZADA');
-      setJornadaCerradaInfo({ hora: horaCierre, unidad: tituloUnidadActual });
+      setJornadaCerradaInfo({ hora: horaCierre, unidad: tituloUnidadCierre });
       setKilometrajeCierre('');
       setTieneGolpeODano(false);
       setDescripcionDano('');
       setFotoDano('');
+      setFotoTableroCierre('');
       setForzarRevisionSalida(false);
-      mostrarAviso(`Día cerrado y ${tituloUnidadActual} entregada.`);
+      mostrarAviso(`Día cerrado y ${tituloUnidadCierre} entregada.`);
     } catch (err) {
       mostrarError(
         `No se pudo cerrar el día: ${err instanceof Error ? err.message : 'Error desconocido'}`
@@ -1504,7 +2109,7 @@ const cargasActivasVisibles = useMemo(() => {
                 Revisión de niveles y unidad
               </p>
               <p className={`text-[11px] ${esOscuro ? 'text-slate-400' : 'text-slate-600'}`}>
-                Revisa combustible, niveles, llantas y kilometraje (requerido para finalizar ruta)
+                Revisa combustible, niveles, llantas, kilometraje y foto obligatoria del tablero
               </p>
             </div>
           </div>
@@ -1574,9 +2179,68 @@ const cargasActivasVisibles = useMemo(() => {
           </div>
         </div>
 
+        <div
+          className={`rounded-xl border p-3 space-y-2.5 ${
+            esOscuro ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-amber-400">
+              Foto del tablero (Obligatoria) *
+            </span>
+            {fotoTableroSalida && (
+              <span className="text-[11px] font-bold text-emerald-400">Foto lista</span>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-3">
+            <label className="px-3 py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white cursor-pointer inline-flex items-center gap-1.5">
+              <Camera className="w-4 h-4" />
+              <span>
+                {procesandoFotoTableroSalida
+                  ? 'Procesando...'
+                  : fotoTableroSalida
+                  ? 'Volver a tomar foto del tablero'
+                  : 'Tomar foto del tablero'}
+              </span>
+              <input
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={handleFotoTableroSalida}
+                disabled={procesandoFotoTableroSalida}
+                className="hidden"
+              />
+            </label>
+
+            {fotoTableroSalida && (
+              <div className="relative">
+                <img
+                  src={fotoTableroSalida}
+                  alt="Foto del tablero"
+                  onClick={() =>
+                    setImagenAmpliada({
+                      titulo: 'Foto del tablero — Revisión',
+                      src: fotoTableroSalida,
+                    })
+                  }
+                  className="w-16 h-16 rounded-lg object-cover border border-amber-500 cursor-zoom-in"
+                />
+                <button
+                  type="button"
+                  onClick={() => setFotoTableroSalida('')}
+                  className="absolute -top-1.5 -right-1.5 bg-slate-900 text-white p-1 rounded-full border border-slate-700"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
         <button
           type="button"
-          disabled={ocupado || !unidadActual || !choferActual}
+          disabled={ocupado || !unidadActual || !choferActual || !fotoTableroSalida}
           onClick={guardarSoloRevision}
           className="w-full py-3 px-4 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow transition"
         >
@@ -1592,8 +2256,123 @@ const cargasActivasVisibles = useMemo(() => {
       ? Number(kilometrajeCierre) - kmInicialHoy
       : null;
 
-  const detalleModeloActual = unidadActual ? obtenerDetalleModeloUnidad(unidadActual) : '';
+  const unidadMostrada = pestana === 'cierre' ? unidadParaCierre : unidadActual;
+  const tituloUnidadMostrada = unidadMostrada ? obtenerTituloUnidad(unidadMostrada) : '';
+  const detalleModeloMostrado = unidadMostrada
+    ? obtenerDetalleModeloUnidad(unidadMostrada)
+    : '';
   const nombreChoferFijo = choferActual?.nombre || perfilActual?.nombre || 'Chofer';
+  const cierreBloqueadoAotraUnidad = pestana === 'cierre' && Boolean(unidadInicioJornada);
+
+  const renderTarjetaFotoLavado = (
+    titulo: string,
+    subtitulo: string,
+    objetivo: TipoCapturaLavado,
+    fotoActual: string,
+    onLimpiar: () => void,
+    obligatoriaHoy = false
+  ) => {
+    const camaraAbiertaAqui = camaraLavadoObjetivo === objetivo;
+
+    return (
+      <div
+        className={`rounded-xl border p-3.5 space-y-2.5 ${
+          esOscuro ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50 border-slate-200'
+        }`}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <p className="text-xs font-extrabold flex items-center gap-1.5 flex-wrap">
+              <span>{titulo}</span>
+              {obligatoriaHoy && (
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40">
+                  Obligatoria hoy
+                </span>
+              )}
+            </p>
+            <p className={`text-[11px] ${esOscuro ? 'text-slate-400' : 'text-slate-500'}`}>
+              {subtitulo}
+            </p>
+          </div>
+          {fotoActual && (
+            <span className="text-[11px] font-bold text-emerald-400 shrink-0">Lista</span>
+          )}
+        </div>
+
+        {camaraAbiertaAqui ? (
+          <div className="space-y-2">
+            <div className="relative rounded-xl overflow-hidden bg-black aspect-video border border-slate-700">
+              <video
+                ref={videoLavadoRef}
+                autoPlay
+                playsInline
+                muted
+                className="w-full h-full object-cover"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={detenerCamaraLavado}
+                className="py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={capturarFotoLavadoEnVivo}
+                className="py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-extrabold text-white flex items-center justify-center gap-1.5"
+              >
+                <Camera className="w-4 h-4" />
+                <span>Capturar foto</span>
+              </button>
+            </div>
+          </div>
+        ) : fotoActual ? (
+          <div className="space-y-2">
+            <img
+              src={fotoActual}
+              alt={titulo}
+              onClick={() =>
+                setImagenAmpliada({
+                  titulo,
+                  src: fotoActual,
+                })
+              }
+              className="w-full max-h-44 object-cover rounded-xl border border-slate-700 cursor-zoom-in"
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => abrirCamaraLavadoEnVivo(objetivo)}
+                className="py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 flex items-center justify-center gap-1"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Repetir foto</span>
+              </button>
+              <button
+                type="button"
+                onClick={onLimpiar}
+                className="py-2 rounded-xl bg-rose-950/60 hover:bg-rose-900/60 border border-rose-500/30 text-xs font-bold text-rose-300 flex items-center justify-center gap-1"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Quitar</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => abrirCamaraLavadoEnVivo(objetivo)}
+            className="w-full py-3 px-3 rounded-xl border border-dashed border-sky-500/60 bg-sky-500/10 hover:bg-sky-500/20 text-xs font-extrabold text-sky-300 flex items-center justify-center gap-2 transition"
+          >
+            <Camera className="w-4 h-4 text-sky-400" />
+            <span>Tomar foto en vivo</span>
+          </button>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div
@@ -1623,7 +2402,7 @@ const cargasActivasVisibles = useMemo(() => {
               Portal del Chofer — Ruta y Jornada
             </h1>
             <p className={`text-xs truncate ${esOscuro ? 'text-slate-400' : 'text-slate-500'}`}>
-              Revisión de niveles, ruta en vivo, gasolina y cierre de día
+              Revisión de niveles, ruta en vivo, gasolina, lavado y cierre de día
             </p>
           </div>
         </div>
@@ -1635,6 +2414,15 @@ const cargasActivasVisibles = useMemo(() => {
       </header>
 
       <main className="max-w-3xl mx-auto p-4 space-y-4">
+        {jornadaCerradaHoy && (
+          <div className="bg-rose-950/90 border border-rose-500/60 text-rose-200 px-4 py-3 rounded-2xl text-xs sm:text-sm font-bold flex items-center gap-2.5 shadow">
+            <Lock className="w-5 h-5 text-rose-400 shrink-0" />
+            <span>
+              Ya cerraste tu jornada el día de hoy. El inicio de viajes en cualquier unidad está bloqueado.
+            </span>
+          </div>
+        )}
+
         <section className={`border rounded-2xl p-4 space-y-4 ${claseTarjeta}`}>
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
@@ -1721,38 +2509,46 @@ const cargasActivasVisibles = useMemo(() => {
               </span>
 
               <div className="flex items-center gap-2">
-                {origenAsignacion && (
-                  <span
-                    className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border ${
-                      origenAsignacion === 'QR'
-                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                        : origenAsignacion === 'PATIO'
-                        ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
-                        : 'bg-slate-500/15 text-slate-400 border-slate-500/30'
-                    }`}
-                  >
-                    {origenAsignacion === 'QR'
-                      ? 'Vía QR'
-                      : origenAsignacion === 'PATIO'
-                      ? 'Asignada por Patio'
-                      : origenAsignacion === 'BASE'
-                      ? 'Predeterminada'
-                      : 'Seleccionada'}
+                {cierreBloqueadoAotraUnidad ? (
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full border bg-rose-500/15 text-rose-300 border-rose-500/30">
+                    Unidad de inicio de jornada
                   </span>
+                ) : (
+                  origenAsignacion && (
+                    <span
+                      className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border ${
+                        origenAsignacion === 'QR'
+                          ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                          : origenAsignacion === 'PATIO'
+                          ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                          : 'bg-slate-500/15 text-slate-400 border-slate-500/30'
+                      }`}
+                    >
+                      {origenAsignacion === 'QR'
+                        ? 'Vía QR'
+                        : origenAsignacion === 'PATIO'
+                        ? 'Asignada por Patio'
+                        : origenAsignacion === 'BASE'
+                        ? 'Predeterminada'
+                        : 'Seleccionada'}
+                    </span>
+                  )
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => setEscanerAbierto(true)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white shadow-sm transition"
-                >
-                  <QrCode className="w-3.5 h-3.5" />
-                  <span>Escanear QR</span>
-                </button>
+                {!cierreBloqueadoAotraUnidad && (
+                  <button
+                    type="button"
+                    onClick={() => setEscanerAbierto(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white shadow-sm transition"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span>Escanear QR</span>
+                  </button>
+                )}
               </div>
             </div>
 
-            {unidadActual && !cambiandoUnidad ? (
+            {unidadMostrada && (!cambiandoUnidad || cierreBloqueadoAotraUnidad) ? (
               <div
                 className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3 ${
                   esOscuro
@@ -1762,27 +2558,29 @@ const cargasActivasVisibles = useMemo(() => {
               >
                 <div>
                   <p className="font-extrabold text-sm">
-                    {tituloUnidadActual}
-                    {detalleModeloActual ? ` — ${detalleModeloActual}` : ''}
+                    {tituloUnidadMostrada}
+                    {detalleModeloMostrado ? ` — ${detalleModeloMostrado}` : ''}
                   </p>
                   <p className={`text-xs ${esOscuro ? 'text-slate-400' : 'text-slate-500'}`}>
-                    {unidadActual.placas || 'Sin placas'}
-                    {detalleModeloActual ? ` • ${detalleModeloActual}` : ''}
+                    {unidadMostrada.placas || 'Sin placas'}
+                    {detalleModeloMostrado ? ` • ${detalleModeloMostrado}` : ''}
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setCambiandoUnidad(true)}
-                  className={`text-xs font-bold px-2.5 py-1.5 rounded-lg border inline-flex items-center gap-1 ${
-                    esOscuro
-                      ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                      : 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
-                  }`}
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  Cambiar
-                </button>
+                {!cierreBloqueadoAotraUnidad && (
+                  <button
+                    type="button"
+                    onClick={() => setCambiandoUnidad(true)}
+                    className={`text-xs font-bold px-2.5 py-1.5 rounded-lg border inline-flex items-center gap-1 ${
+                      esOscuro
+                        ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                        : 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+                    }`}
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    Cambiar
+                  </button>
+                )}
               </div>
             ) : (
               <select
@@ -1821,11 +2619,11 @@ const cargasActivasVisibles = useMemo(() => {
           </div>
         )}
 
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-4 gap-1.5">
           <button
             type="button"
             onClick={() => setPestana('ruta')}
-            className={`py-2.5 px-2.5 rounded-xl text-xs font-bold border flex items-center justify-center gap-1.5 transition ${
+            className={`py-2.5 px-2 rounded-xl text-xs font-bold border flex items-center justify-center gap-1 transition ${
               pestana === 'ruta'
                 ? 'bg-amber-600 text-white border-amber-500 shadow'
                 : claseTarjeta
@@ -1838,7 +2636,7 @@ const cargasActivasVisibles = useMemo(() => {
           <button
             type="button"
             onClick={() => setPestana('gasolina')}
-            className={`py-2.5 px-2.5 rounded-xl text-xs font-bold border flex items-center justify-center gap-1.5 transition ${
+            className={`py-2.5 px-2 rounded-xl text-xs font-bold border flex items-center justify-center gap-1 transition ${
               pestana === 'gasolina'
                 ? 'bg-amber-600 text-white border-amber-500 shadow'
                 : claseTarjeta
@@ -1850,8 +2648,26 @@ const cargasActivasVisibles = useMemo(() => {
 
           <button
             type="button"
+            onClick={() => setPestana('lavado')}
+            className={`py-2.5 px-2 rounded-xl text-xs font-bold border flex items-center justify-center gap-1 transition relative ${
+              pestana === 'lavado'
+                ? 'bg-sky-600 text-white border-sky-500 shadow'
+                : claseTarjeta
+            }`}
+          >
+            <Sparkles className="w-4 h-4 shrink-0" />
+            <span>Lavado</span>
+            {unidadActual &&
+              (estadoLavadoUnidad.requiereLavadoGeneralHoy ||
+                (exigeCajaEnActual && !estadoLavadoUnidad.cajaLimpiaHoy)) && (
+                <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
+              )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => setPestana('cierre')}
-            className={`py-2.5 px-2.5 rounded-xl text-xs font-bold border flex items-center justify-center gap-1.5 transition ${
+            className={`py-2.5 px-2 rounded-xl text-xs font-bold border flex items-center justify-center gap-1 transition ${
               pestana === 'cierre'
                 ? 'bg-rose-600 text-white border-rose-500 shadow'
                 : claseTarjeta
@@ -1877,7 +2693,7 @@ const cargasActivasVisibles = useMemo(() => {
                     Revisión y salida —{' '}
                     {unidadActual
                       ? `${tituloUnidadActual}${
-                          detalleModeloActual ? ` (${detalleModeloActual})` : ''
+                          detalleModeloMostrado ? ` (${detalleModeloMostrado})` : ''
                         }`
                       : choferActual?.nombre}
                   </p>
@@ -1899,12 +2715,21 @@ const cargasActivasVisibles = useMemo(() => {
 
                   <button
                     type="button"
-                    disabled={ocupado || !unidadActual || !choferActual}
+                    disabled={ocupado || !unidadActual || !choferActual || jornadaCerradaHoy}
                     onClick={iniciarRutaSinRemision}
                     className="w-full py-3.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow transition"
                   >
-                    <Play className="w-5 h-5 fill-current" />
-                    <span>Iniciar Ruta sin Remisión</span>
+                    {jornadaCerradaHoy ? (
+                      <>
+                        <Lock className="w-4 h-4" />
+                        <span>Viajes bloqueados por cierre de día</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-5 h-5 fill-current" />
+                        <span>Iniciar Ruta sin Remisión</span>
+                      </>
+                    )}
                   </button>
                 </div>
               </div>
@@ -1989,12 +2814,21 @@ const cargasActivasVisibles = useMemo(() => {
                       {!enRuta ? (
                         <button
                           type="button"
-                          disabled={ocupado}
+                          disabled={ocupado || jornadaCerradaHoy}
                           onClick={() => iniciarRutaExistente(cg)}
                           className="w-full py-3.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow transition"
                         >
-                          <Play className="w-5 h-5 fill-current" />
-                          <span>Iniciar Ruta</span>
+                          {jornadaCerradaHoy ? (
+                            <>
+                              <Lock className="w-4 h-4" />
+                              <span>Jornada Cerrada</span>
+                            </>
+                          ) : (
+                            <>
+                              <Play className="w-5 h-5 fill-current" />
+                              <span>Iniciar Ruta</span>
+                            </>
+                          )}
                         </button>
                       ) : (
                         <button
@@ -2017,7 +2851,75 @@ const cargasActivasVisibles = useMemo(() => {
 
         {pestana === 'gasolina' && (
           <form onSubmit={guardarGasolina} className={`border rounded-2xl p-4 space-y-4 ${claseTarjeta}`}>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div
+              className={`rounded-xl border p-3 space-y-2.5 ${
+                esOscuro
+                  ? 'bg-slate-950/70 border-emerald-500/40'
+                  : 'bg-emerald-50/50 border-emerald-300'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-emerald-400">
+                  Foto del ticket de gasolina (lectura automática con IA)
+                </span>
+                {fotoTicketGas && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFotoTicketGas('');
+                      setAvisoIaTicket('');
+                    }}
+                    className="text-[11px] font-bold text-rose-400 hover:underline"
+                  >
+                    Quitar
+                  </button>
+                )}
+              </div>
+
+              <label className="w-full py-2.5 px-3 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer flex items-center justify-center gap-2 transition">
+                {leyendoTicketIa ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Leyendo litros y monto del ticket...</span>
+                  </>
+                ) : (
+                  <>
+                    <Camera className="w-4 h-4" />
+                    <span>
+                      {fotoTicketGas ? 'Tomar otra foto del ticket' : 'Tomar foto del ticket'}
+                    </span>
+                  </>
+                )}
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  onChange={handleFotoTicketGasolina}
+                  disabled={leyendoTicketIa}
+                  className="hidden"
+                />
+              </label>
+
+              {avisoIaTicket && (
+                <p className="text-[11px] font-semibold text-emerald-400">{avisoIaTicket}</p>
+              )}
+
+              {fotoTicketGas && (
+                <img
+                  src={fotoTicketGas}
+                  alt="Ticket de gasolina"
+                  onClick={() =>
+                    setImagenAmpliada({
+                      titulo: 'Ticket de gasolina',
+                      src: fotoTicketGas,
+                    })
+                  }
+                  className="w-full max-h-44 object-cover rounded-xl border border-slate-700 cursor-zoom-in"
+                />
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-bold mb-1">Litros cargados *</label>
                 <input
@@ -2043,17 +2945,29 @@ const cargasActivasVisibles = useMemo(() => {
                   className={claseCampo}
                 />
               </div>
+            </div>
 
-              <div>
-                <label className="block text-xs font-bold mb-1">Odómetro (km)</label>
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  placeholder="Ej. 48310"
-                  value={odometro}
-                  onChange={(e) => setOdometro(e.target.value)}
-                  className={claseCampo}
-                />
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold">
+                ¿En qué nivel quedó la gasolina después de cargar?
+              </label>
+              <div className="grid grid-cols-5 gap-1.5">
+                {(['VACIO', '1/4', '1/2', '3/4', 'LLENO'] as const).map((niv) => (
+                  <button
+                    key={niv}
+                    type="button"
+                    onClick={() => setNivelCombustibleGasolina(niv)}
+                    className={`py-2 rounded-xl text-xs font-bold border transition ${
+                      nivelCombustibleGasolina === niv
+                        ? 'bg-emerald-600 text-white border-emerald-500'
+                        : esOscuro
+                        ? 'bg-slate-950 border-slate-800 text-slate-300'
+                        : 'bg-slate-50 border-slate-300 text-slate-700'
+                    }`}
+                  >
+                    {niv === 'VACIO' ? 'Vacío' : niv}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -2070,7 +2984,7 @@ const cargasActivasVisibles = useMemo(() => {
 
             <button
               type="submit"
-              disabled={ocupado}
+              disabled={ocupado || leyendoTicketIa}
               className="w-full py-3 px-4 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 shadow transition"
             >
               <Fuel className="w-4 h-4" />
@@ -2078,6 +2992,203 @@ const cargasActivasVisibles = useMemo(() => {
                 {ocupado
                   ? 'Guardando...'
                   : `Registrar Gasolina${tituloUnidadActual ? ` (${tituloUnidadActual})` : ''}`}
+              </span>
+            </button>
+          </form>
+        )}
+
+        {pestana === 'lavado' && (
+          <form
+            onSubmit={guardarEvidenciaLimpieza}
+            className={`border rounded-2xl p-4 space-y-4 ${claseTarjeta}`}
+          >
+            <div>
+              <h2 className="text-base font-extrabold flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-sky-400" />
+                <span>Evidencia de Limpieza y Lavado</span>
+              </h2>
+              <p className={`text-xs mt-0.5 ${esOscuro ? 'text-slate-400' : 'text-slate-500'}`}>
+                Captura las fotos en vivo con cámara (no se permite subir fotos de galería)
+              </p>
+            </div>
+
+            {/* Recordatorio permanente y contador automático de 3 días */}
+            <div
+              className={`rounded-xl border p-3.5 space-y-2 ${
+                estadoLavadoUnidad.requiereLavadoGeneralHoy
+                  ? 'bg-amber-950/35 border-amber-500/50 text-amber-200'
+                  : 'bg-sky-950/30 border-sky-500/40 text-sky-200'
+              }`}
+            >
+              <div className="flex items-start gap-2">
+                <CalendarClock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <div className="text-xs space-y-1">
+                  <p className="font-extrabold">
+                    Recordatorio de lavado: la unidad (interior y exterior) debe lavarse cada 3
+                    días
+                    {exigeCajaEnActual
+                      ? ', y la caja debe limpiarse todos los días (obligatorio para cerrar el día)'
+                      : ''}
+                    .
+                  </p>
+
+                  {unidadActual && (
+                    <div className="pt-1 text-[11px] space-y-0.5">
+                      {estadoLavadoUnidad.ultimoLavadoGeneral?.fechaIso ? (
+                        <>
+                          <p>
+                            Último lavado de unidad:{' '}
+                            <strong>
+                              {formatearFechaCortaEs(
+                                estadoLavadoUnidad.ultimoLavadoGeneral.fechaIso
+                              )}
+                            </strong>{' '}
+                            • Próximo lavado:{' '}
+                            <strong>
+                              {formatearFechaCortaEs(
+                                estadoLavadoUnidad.fechaProximoLavado!
+                              )}
+                            </strong>
+                          </p>
+                          <p className="font-bold">
+                            {estadoLavadoUnidad.diasRestantes !== null &&
+                            estadoLavadoUnidad.diasRestantes > 0
+                              ? `Faltan ${estadoLavadoUnidad.diasRestantes} día(s) para el próximo lavado general de unidad.`
+                              : 'Hoy ya corresponde subir el lavado general (interior y exterior) de la unidad.'}
+                          </p>
+                        </>
+                      ) : (
+                        <p className="font-bold text-amber-300">
+                          Aún no hay lavado general registrado para {tituloUnidadActual}. Sube
+                          interior y exterior para iniciar el conteo automático de 3 días.
+                        </p>
+                      )}
+
+                      {exigeCajaEnActual && (
+                        <p className="font-bold pt-0.5">
+                          Limpieza diaria de caja hoy:{' '}
+                          <span
+                            className={
+                              estadoLavadoUnidad.cajaLimpiaHoy
+                                ? 'text-emerald-400'
+                                : 'text-rose-300'
+                            }
+                          >
+                            {estadoLavadoUnidad.cajaLimpiaHoy
+                              ? 'Completada hoy'
+                              : 'Pendiente hoy (obligatoria para cerrar día)'}
+                          </span>
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Casilla "Unidad con caja" */}
+            <label
+              className={`rounded-xl border p-3.5 flex items-center justify-between gap-3 cursor-pointer transition ${
+                unidadConCajaMarcada
+                  ? esOscuro
+                    ? 'bg-amber-950/30 border-amber-500/50'
+                    : 'bg-amber-50 border-amber-300'
+                  : esOscuro
+                  ? 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
+                  : 'bg-slate-50 border-slate-200 hover:border-slate-300'
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={unidadConCajaMarcada}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setUnidadConCajaMarcada(checked);
+                    if (!checked) {
+                      setFotoCajaCamara('');
+                      if (camaraLavadoObjetivo === 'caja') {
+                        detenerCamaraLavado();
+                      }
+                    }
+                  }}
+                  className="w-4 h-4 accent-amber-500 rounded cursor-pointer"
+                />
+                <div>
+                  <span className="text-xs font-extrabold flex items-center gap-1.5">
+                    <Box className="w-4 h-4 text-amber-400" />
+                    <span>Unidad con caja</span>
+                  </span>
+                  <span className={`text-[11px] block ${esOscuro ? 'text-slate-400' : 'text-slate-500'}`}>
+                    Activa esta casilla si tu unidad tiene caja para habilitar la foto diaria de la caja
+                  </span>
+                </div>
+              </div>
+            </label>
+
+            {errorCamaraLavado && (
+              <p className="text-xs font-semibold text-rose-400">{errorCamaraLavado}</p>
+            )}
+
+            {/* Espacio desplegable al marcar "Unidad con caja" */}
+            {unidadConCajaMarcada &&
+              renderTarjetaFotoLavado(
+                'Foto de la Caja limpia',
+                'Limpieza diaria obligatoria cuando la unidad tiene caja.',
+                'caja',
+                fotoCajaCamara,
+                () => setFotoCajaCamara(''),
+                !estadoLavadoUnidad.cajaLimpiaHoy
+              )}
+
+            {/* Fotos cada 3 días: Interior y Exterior de la unidad */}
+            <div className="space-y-3">
+              <p className="text-xs font-extrabold uppercase tracking-wide text-sky-400">
+                Lavado de unidad (cada 3 días — Interior y Exterior)
+              </p>
+
+              {renderTarjetaFotoLavado(
+                'Foto del Interior de la unidad',
+                'Cabina, tablero, asientos y piso limpios.',
+                'interior',
+                fotoInteriorCamara,
+                () => setFotoInteriorCamara('')
+              )}
+
+              {renderTarjetaFotoLavado(
+                'Foto del Exterior de la unidad',
+                'Carrocería, frente y costados limpios.',
+                'exterior',
+                fotoExteriorCamara,
+                () => setFotoExteriorCamara('')
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold mb-1">Comentario (opcional)</label>
+              <input
+                type="text"
+                placeholder="Ej. Lavado completo y caja desinfectada"
+                value={comentarioLimpieza}
+                onChange={(e) => setComentarioLimpieza(e.target.value)}
+                className={claseCampo}
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={
+                ocupado ||
+                (!(unidadConCajaMarcada && fotoCajaCamara) &&
+                  (!fotoInteriorCamara || !fotoExteriorCamara))
+              }
+              className="w-full py-3 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow transition"
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>
+                {ocupado
+                  ? 'Guardando evidencia...'
+                  : `Guardar Evidencia (${formatearFechaCortaEs(obtenerFechaHoyIso())})`}
               </span>
             </button>
           </form>
@@ -2099,6 +3210,33 @@ const cargasActivasVisibles = useMemo(() => {
               </div>
             )}
 
+            {exigeCajaEnCierre && !cajaCierreLimpiaHoy && (
+              <div className="bg-rose-950/90 border border-rose-500/60 text-rose-200 rounded-2xl p-4 space-y-2.5">
+                <div className="flex items-start gap-2.5 text-xs sm:text-sm font-bold">
+                  <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+                  <div>
+                    <p>Falta la evidencia diaria de limpieza de caja</p>
+                    <p className="text-xs font-normal opacity-90 mt-0.5">
+                      Como {tituloUnidadCierre || 'esta unidad'} tiene caja, debes marcar{' '}
+                      <strong>Unidad con caja</strong> y tomar la foto en vivo de la caja limpia en
+                      la pestaña <strong>Lavado</strong> antes de cerrar el día.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUnidadConCajaMarcada(true);
+                    setPestana('lavado');
+                  }}
+                  className="px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+                >
+                  <Camera className="w-4 h-4" />
+                  <span>Ir a tomar foto de la caja</span>
+                </button>
+              </div>
+            )}
+
             <form
               onSubmit={guardarCierreDia}
               className={`border rounded-2xl p-4 space-y-4 ${claseTarjeta}`}
@@ -2109,7 +3247,9 @@ const cargasActivasVisibles = useMemo(() => {
                   <span>Cierre de Día y Entrega de Unidad</span>
                 </h2>
                 <p className={`text-xs mt-0.5 ${esOscuro ? 'text-slate-400' : 'text-slate-500'}`}>
-                  Reporta gasolina, kilometraje final, limpieza y estado físico al regresar
+                  {tituloUnidadCierre
+                    ? `Sincronizado con la unidad con la que iniciaste hoy: ${tituloUnidadCierre}`
+                    : 'Reporta gasolina, kilometraje final, foto del tablero, limpieza y estado físico al regresar'}
                 </p>
               </div>
 
@@ -2152,6 +3292,67 @@ const cargasActivasVisibles = useMemo(() => {
                   onChange={(e) => setKilometrajeCierre(e.target.value)}
                   className={claseCampo}
                 />
+              </div>
+
+              <div
+                className={`rounded-xl border p-3 space-y-2.5 ${
+                  esOscuro
+                    ? 'bg-slate-950/70 border-rose-500/40'
+                    : 'bg-rose-50/40 border-rose-200'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-rose-400">
+                    Foto del tablero al finalizar (Obligatoria) *
+                  </span>
+                  {fotoTableroCierre && (
+                    <span className="text-[11px] font-bold text-emerald-400">Foto lista</span>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <label className="px-3 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white cursor-pointer inline-flex items-center gap-1.5">
+                    <Camera className="w-4 h-4" />
+                    <span>
+                      {procesandoFotoTableroCierre
+                        ? 'Procesando...'
+                        : fotoTableroCierre
+                        ? 'Volver a tomar foto del tablero'
+                        : 'Tomar foto del tablero final'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      onChange={handleFotoTableroCierre}
+                      disabled={procesandoFotoTableroCierre}
+                      className="hidden"
+                    />
+                  </label>
+
+                  {fotoTableroCierre && (
+                    <div className="relative">
+                      <img
+                        src={fotoTableroCierre}
+                        alt="Tablero al cierre"
+                        onClick={() =>
+                          setImagenAmpliada({
+                            titulo: 'Foto del tablero — Cierre de día',
+                            src: fotoTableroCierre,
+                          })
+                        }
+                        className="w-16 h-16 rounded-lg object-cover border border-rose-500 cursor-zoom-in"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setFotoTableroCierre('')}
+                        className="absolute -top-1.5 -right-1.5 bg-slate-900 text-white p-1 rounded-full border border-slate-700"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="space-y-1.5">
@@ -2293,14 +3494,20 @@ const cargasActivasVisibles = useMemo(() => {
 
               <button
                 type="submit"
-                disabled={ocupado}
+                disabled={
+                  ocupado ||
+                  !fotoTableroCierre ||
+                  (exigeCajaEnCierre && !cajaCierreLimpiaHoy)
+                }
                 className="w-full py-3.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow transition"
               >
                 <Flag className="w-4 h-4" />
                 <span>
                   {ocupado
                     ? 'Cerrando jornada...'
-                    : `Cerrar Día y Entregar${tituloUnidadActual ? ` (${tituloUnidadActual})` : ''}`}
+                    : `Cerrar Día y Entregar${
+                        tituloUnidadCierre ? ` (${tituloUnidadCierre})` : ''
+                      }`}
                 </span>
               </button>
             </form>

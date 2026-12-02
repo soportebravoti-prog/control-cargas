@@ -18,6 +18,7 @@ const RUTA_POR_MODULO: Record<ModuloApp, string> = {
   flota: '/flota',
   chofer: '/chofer',
   catalogos: '/catalogos',
+  reportes_flota: '/reportes-flota',
 };
 
 export default function LoginPage() {
