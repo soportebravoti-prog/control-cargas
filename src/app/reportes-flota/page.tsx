@@ -23,6 +23,7 @@ import {
   Fuel,
   Flag,
   Sparkles,
+  FileText,
   Calendar,
   Truck,
   UserCheck,
@@ -81,9 +82,26 @@ interface ReporteFlotaDoc {
   fotoLimpieza?: string;
   comentarioLimpieza?: string;
   estadoLavado?: string;
+  aplicaLavadoCada3Dias?: boolean;
+
+  // Caja diaria (opcional si ya viene en el documento)
+  cajaInicial?: number | null;
+  fondoCaja?: number | null;
+  ingresosCaja?: number | null;
+  cobrosCaja?: number | null;
+  gastosCaja?: number | null;
+  retirosCaja?: number | null;
+  saldoCaja?: number | null;
+  totalCaja?: number | null;
+  observacionesCaja?: string;
 }
 
-type PestanaAuditoria = 'revisiones' | 'gasolina' | 'cierres' | 'limpieza';
+type PestanaAuditoria =
+  | 'revisiones'
+  | 'gasolina'
+  | 'cierres'
+  | 'limpieza'
+  | 'auditorias';
 
 function obtenerFechaHoyIso(): string {
   return new Date().toLocaleDateString('en-CA');
@@ -91,6 +109,28 @@ function obtenerFechaHoyIso(): string {
 
 function normalizarTipo(r: ReporteFlotaDoc): string {
   return (r.tipo || r.tipoReporte || '').trim().toUpperCase();
+}
+
+function aplicaCicloLavadoCada3Dias(fechaIso?: string, cierre?: ReporteFlotaDoc): boolean {
+  if (typeof cierre?.aplicaLavadoCada3Dias === 'boolean') {
+    return cierre.aplicaLavadoCada3Dias;
+  }
+  const base = fechaIso || cierre?.fechaIso || obtenerFechaHoyIso();
+  const partes = base.split('-').map(Number);
+  if (partes.length === 3 && !partes.some(Number.isNaN)) {
+    const fechaUtc = new Date(Date.UTC(partes[0], partes[1] - 1, partes[2]));
+    const diaEpoch = Math.floor(fechaUtc.getTime() / (1000 * 60 * 60 * 24));
+    return diaEpoch % 3 === 0;
+  }
+  return false;
+}
+
+function escaparHtml(texto: unknown): string {
+  return String(texto ?? '')
+    .replace(/&/g, '&')
+    .replace(/</g, '<')
+    .replace(/>/g, '>')
+    .replace(/"/g, '"');
 }
 
 function badgeNivel(valor?: string) {
@@ -247,6 +287,214 @@ export default function ReportesFlotaPage() {
     [cargasGasolina]
   );
 
+  const generarPdfCierre = (cierre: ReporteFlotaDoc) => {
+    const fechaDoc = cierre.fechaIso || fechaConsulta || obtenerFechaHoyIso();
+    const mismaUnidad = (item: ReporteFlotaDoc) => {
+      if (cierre.unidadId && item.unidadId) return item.unidadId === cierre.unidadId;
+      return (item.unidadNombre || '') === (cierre.unidadNombre || '');
+    };
+
+    const revDia = revisiones.find(mismaUnidad);
+    const gasDia = cargasGasolina.filter(mismaUnidad);
+    const limpDia = evidenciasLimpieza.find(mismaUnidad);
+    const incluyeLavado = aplicaCicloLavadoCada3Dias(fechaDoc, cierre);
+
+    const litrosTotales = gasDia.reduce((s, g) => s + (Number(g.litros) || 0), 0);
+    const montoGasolinaTotal = gasDia.reduce((s, g) => s + (Number(g.monto) || 0), 0);
+
+    const kmIni = cierre.kilometrajeInicial ?? revDia?.kilometraje ?? null;
+    const kmFin = cierre.kilometrajeFinal ?? null;
+    const kmRec =
+      cierre.kmRecorridos ??
+      (typeof kmIni === 'number' && typeof kmFin === 'number'
+        ? Math.max(0, kmFin - kmIni)
+        : null);
+
+    const fondo = cierre.cajaInicial ?? cierre.fondoCaja ?? null;
+    const ingresos = cierre.ingresosCaja ?? cierre.cobrosCaja ?? null;
+    const gastos = cierre.gastosCaja ?? cierre.retirosCaja ?? null;
+    const saldo = cierre.saldoCaja ?? cierre.totalCaja ?? null;
+
+    const filasGasolinaHtml =
+      gasDia.length > 0
+        ? gasDia
+            .map(
+              (g, i) => `
+              <tr>
+                <td>#${i + 1} (${escaparHtml(g.horaTexto || '--:--')})</td>
+                <td>${
+                  g.litros !== null && g.litros !== undefined
+                    ? `${Number(g.litros).toFixed(2)} L`
+                    : '---'
+                }</td>
+                <td>${
+                  g.monto !== null && g.monto !== undefined
+                    ? `$${Number(g.monto).toFixed(2)} MXN`
+                    : '---'
+                }</td>
+                <td>${escaparHtml(g.nivelCombustibleDespues || '---')}</td>
+              </tr>`
+            )
+            .join('')
+        : `<tr><td colspan="4">Sin cargas de gasolina registradas en esta fecha.</td></tr>`;
+
+    const seccionLavadoHtml = incluyeLavado
+      ? `
+      <div class="sec">
+        <h2>4. LAVADO (CICLO CADA 3 DÍAS)</h2>
+        <p><strong>Estatus:</strong> ${escaparHtml(
+          limpDia?.estadoLavado === 'LAVANDO'
+            ? 'En proceso de lavado'
+            : limpDia?.estadoLavado ||
+                cierre.limpieza ||
+                (limpDia ? 'Evidencia registrada' : 'Aplica ciclo cada 3 días')
+        )}</p>
+        ${
+          limpDia?.comentarioLimpieza || cierre.comentarioLimpieza
+            ? `<p><strong>Detalle:</strong> ${escaparHtml(
+                limpDia?.comentarioLimpieza || cierre.comentarioLimpieza
+              )}</p>`
+            : ''
+        }
+      </div>`
+      : '';
+
+    const html = `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <title>Auditoría Cierre - ${escaparHtml(cierre.unidadNombre || 'Unidad')} - ${escaparHtml(fechaDoc)}</title>
+  <style>
+    body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 28px; font-size: 12px; }
+    h1 { font-size: 18px; margin: 0 0 6px 0; }
+    .meta { color: #475569; margin-bottom: 16px; font-size: 11px; }
+    .sec { border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px 14px; margin-bottom: 14px; }
+    .sec h2 { font-size: 12px; margin: 0 0 8px 0; background: #0f172a; color: #ffffff; padding: 6px 10px; border-radius: 5px; }
+    .sec p { margin: 4px 0; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+    th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; font-size: 11px; }
+    th { background: #f1f5f9; }
+    @media print { body { margin: 14px; } }
+  </style>
+</head>
+<body>
+  <h1>AUDITORÍA — CIERRE DIARIO DE UNIDAD Y CHOFER</h1>
+  <div class="meta">
+    <strong>Fecha:</strong> ${escaparHtml(fechaDoc)}  | 
+    <strong>Hora cierre:</strong> ${escaparHtml(cierre.horaTexto || '--:--')}  | 
+    <strong>Unidad:</strong> ${escaparHtml(cierre.unidadNombre || '---')}  | 
+    <strong>Chofer:</strong> ${escaparHtml(cierre.choferNombre || '---')}  | 
+    <strong>Folio:</strong> ${escaparHtml(cierre.id)}
+  </div>
+
+  <div class="sec">
+    <h2>1. REVISIÓN DE LA MAÑANA</h2>
+    ${
+      revDia
+        ? `
+      <p><strong>Hora salida:</strong> ${escaparHtml(revDia.horaTexto || '--:--')}  | 
+      <strong>Km inicial:</strong> ${
+        revDia.kilometraje !== null && revDia.kilometraje !== undefined
+          ? `${Number(revDia.kilometraje).toLocaleString('es-MX')} km`
+          : '---'
+      }</p>
+      <p><strong>Combustible:</strong> ${escaparHtml(revDia.nivelCombustible || '---')}  | 
+      <strong>Aceite:</strong> ${escaparHtml(revDia.aceite || '---')}  | 
+      <strong>Anticongelante:</strong> ${escaparHtml(revDia.anticongelante || '---')}</p>
+      <p><strong>Llantas:</strong> ${escaparHtml(revDia.llantas || '---')}  | 
+      <strong>Limpieza inicial:</strong> ${escaparHtml(revDia.limpieza || '---')}</p>
+      ${
+        revDia.observaciones
+          ? `<p><strong>Observaciones:</strong> ${escaparHtml(revDia.observaciones)}</p>`
+          : ''
+      }`
+        : '<p>Sin registro de revisión de la mañana vinculado en esta fecha.</p>'
+    }
+  </div>
+
+  <div class="sec">
+    <h2>2. GASOLINA</h2>
+    <p><strong>Cargas:</strong> ${gasDia.length}  | 
+    <strong>Total litros:</strong> ${litrosTotales.toFixed(2)} L  | 
+    <strong>Total monto:</strong> $${montoGasolinaTotal.toFixed(2)} MXN</p>
+    <table>
+      <thead>
+        <tr>
+          <th>Carga / Hora</th>
+          <th>Litros</th>
+          <th>Monto</th>
+          <th>Nivel posterior</th>
+        </tr>
+      </thead>
+      <tbody>${filasGasolinaHtml}</tbody>
+    </table>
+  </div>
+
+  <div class="sec">
+    <h2>3. CIERRE DEL DÍA</h2>
+    <p><strong>Km inicial:</strong> ${
+      kmIni !== null && kmIni !== undefined
+        ? `${Number(kmIni).toLocaleString('es-MX')} km`
+        : '---'
+    }  | 
+    <strong>Km final:</strong> ${
+      kmFin !== null && kmFin !== undefined
+        ? `${Number(kmFin).toLocaleString('es-MX')} km`
+        : '---'
+    }  | 
+    <strong>Km recorridos:</strong> ${
+      kmRec !== null && kmRec !== undefined
+        ? `${Number(kmRec).toLocaleString('es-MX')} km`
+        : '---'
+    }</p>
+    <p><strong>Gasolina cierre:</strong> ${escaparHtml(cierre.nivelCombustible || '---')}  | 
+    <strong>Daños/golpes:</strong> ${
+      cierre.tieneGolpeODano
+        ? `SÍ (${escaparHtml(cierre.descripcionDano || 'Sin descripción')})`
+        : 'NO'
+    }</p>
+  </div>
+
+  ${seccionLavadoHtml}
+
+  <div class="sec">
+    <h2>5. CAJA (CONTROL DIARIO)</h2>
+    <p><strong>Fondo inicial:</strong> ${
+      fondo !== null && fondo !== undefined ? `$${Number(fondo).toFixed(2)} MXN` : '---'
+    }  | 
+    <strong>Ingresos:</strong> ${
+      ingresos !== null && ingresos !== undefined ? `$${Number(ingresos).toFixed(2)} MXN` : '---'
+    }  | 
+    <strong>Egresos:</strong> ${
+      gastos !== null && gastos !== undefined ? `$${Number(gastos).toFixed(2)} MXN` : '---'
+    }</p>
+    <p><strong>Corte / Saldo diario de caja:</strong> ${
+      saldo !== null && saldo !== undefined
+        ? `$${Number(saldo).toFixed(2)} MXN`
+        : 'Pendiente de captura'
+    }</p>
+    ${
+      cierre.observacionesCaja
+        ? `<p><strong>Observaciones de caja:</strong> ${escaparHtml(cierre.observacionesCaja)}</p>`
+        : ''
+    }
+  </div>
+
+  <script>
+    window.onload = function () {
+      window.print();
+    };
+  </script>
+</body>
+</html>`;
+
+    const ventana = window.open('', '_blank', 'width=820,height=900');
+    if (!ventana) return;
+    ventana.document.open();
+    ventana.document.write(html);
+    ventana.document.close();
+  };
+
   const descargarCsvDia = () => {
     const encabezados = [
       'Fecha',
@@ -355,7 +603,7 @@ export default function ReportesFlotaPage() {
               Auditoría Diaria de Unidades y Choferes
             </h1>
             <p className="text-xs text-slate-400 truncate">
-              Niveles de salida, tickets de gasolina, cierres de jornada y evidencia de limpieza
+              Niveles de salida, tickets de gasolina, cierres de jornada, evidencia y PDFs de auditoría
             </p>
           </div>
         </div>
@@ -462,7 +710,7 @@ export default function ReportesFlotaPage() {
         </section>
 
         {/* Navegación por categorías */}
-        <section className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
           <button
             type="button"
             onClick={() => setPestana('revisiones')}
@@ -544,6 +792,27 @@ export default function ReportesFlotaPage() {
             </div>
             <span className="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-sky-500/20 text-sky-300 border border-sky-500/30">
               {evidenciasLimpieza.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setPestana('auditorias')}
+            className={`p-3.5 rounded-2xl border text-left transition flex items-center justify-between gap-2 ${
+              pestana === 'auditorias'
+                ? 'bg-violet-600/20 border-violet-500 text-white'
+                : 'bg-slate-900/80 border-slate-800 text-slate-300 hover:border-slate-700'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <FileText className="w-5 h-5 text-violet-400 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold truncate">Auditorías</p>
+                <p className="text-[11px] text-slate-400 truncate">PDFs de cierre diario</p>
+              </div>
+            </div>
+            <span className="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-violet-500/20 text-violet-300 border border-violet-500/30">
+              {cierresDia.length}
             </span>
           </button>
         </section>
@@ -967,6 +1236,78 @@ export default function ReportesFlotaPage() {
                     </div>
                   </div>
                 ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* PESTAÑA 5: AUDITORÍAS (PDFs DE CIERRE DIARIO) */}
+        {pestana === 'auditorias' && (
+          <section className="space-y-3">
+            {cierresDia.length === 0 ? (
+              <div className="bg-slate-900/70 border border-dashed border-slate-800 rounded-2xl p-10 text-center text-sm text-slate-400">
+                No hay cierres diarios disponibles para generar o descargar PDF en esta fecha.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {cierresDia.map((cierre) => {
+                  const fechaDoc = cierre.fechaIso || fechaConsulta || obtenerFechaHoyIso();
+                  const incluyeLavado = aplicaCicloLavadoCada3Dias(fechaDoc, cierre);
+
+                  return (
+                    <div
+                      key={cierre.id}
+                      className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between gap-4"
+                    >
+                      <div className="space-y-2.5">
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <h3 className="font-extrabold text-base text-white">
+                              {cierre.unidadNombre || 'Unidad'}
+                            </h3>
+                            <p className="text-xs text-slate-400">
+                              Chofer: <strong className="text-slate-200">{cierre.choferNombre}</strong> •
+                              Fecha: <strong className="text-slate-200">{fechaDoc}</strong> •
+                              Hora: <strong className="text-slate-200">{cierre.horaTexto || '--:--'}</strong>
+                            </p>
+                          </div>
+                          <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-violet-500/15 text-violet-300 border border-violet-500/30 shrink-0">
+                            PDF Cierre
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5 text-[11px]">
+                          <span className="px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 text-slate-300">
+                            Revisión mañana
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 text-slate-300">
+                            Gasolina
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 text-slate-300">
+                            Cierre día
+                          </span>
+                          {incluyeLavado && (
+                            <span className="px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/30 text-sky-300">
+                              Lavado (cada 3 días)
+                            </span>
+                          )}
+                          <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                            Caja (diaria)
+                          </span>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => generarPdfCierre(cierre)}
+                        className="w-full inline-flex items-center justify-center gap-2 bg-violet-600 hover:bg-violet-500 text-white px-4 py-2.5 rounded-xl text-xs font-extrabold transition"
+                      >
+                        <Download className="w-4 h-4" />
+                        Descargar PDF de Auditoría
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </section>
