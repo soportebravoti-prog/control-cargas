@@ -994,27 +994,27 @@ function ContenidoChofer() {
     }
   };
 
-  const cargasActivasVisibles = useMemo(() => {
-    const abiertas = cargas.filter((cg) => esCargaAbierta(cg.estado));
+const cargasActivasVisibles = useMemo(() => {
+    const hoyIso = obtenerFechaHoyIso();
+    const abiertasHoy = cargas.filter((cg) => {
+      if (!esCargaAbierta(cg.estado)) return false;
+      const fechaDoc = cg.fechaOperacion || cg.fechaIso;
+      return !fechaDoc || fechaDoc === hoyIso;
+    });
+
     if (!choferActual && !unidadActual) return [];
 
     if (choferActual) {
-      return abiertas.filter((cg) => {
+      const delChofer = abiertasHoy.filter((cg) => {
         const nombreCh = obtenerChoferDeCarga(cg);
-        const perteneceAlChofer = cg.choferId
+        return cg.choferId
           ? cg.choferId === choferActual.id
           : coincideNombre(nombreCh, choferActual.nombre);
-
-        if (!perteneceAlChofer) return false;
-
-        if (unidadActual && cg.unidadId) {
-          return cg.unidadId === unidadActual.id;
-        }
-        return true;
       });
+      if (delChofer.length > 0) return delChofer;
     }
 
-    return abiertas.filter(
+    return abiertasHoy.filter(
       (cg) =>
         unidadActual !== null && cargaPerteneceAUnidadExacta(cg, unidadActual, unidades)
     );
@@ -1105,20 +1105,28 @@ function ContenidoChofer() {
       const ahoraIso = new Date().toISOString();
       const modeloUnidad = obtenerDetalleModeloUnidad(unidadActual);
 
-      const cargaAbiertaUnidad = cargas.find(
-        (cg) =>
-          esCargaAbierta(cg.estado) &&
-          cargaPerteneceAUnidadExacta(cg, unidadActual, unidades) &&
-          (!choferActual ||
-            !cg.choferId ||
-            cg.choferId === choferActual.id ||
-            coincideNombre(obtenerChoferDeCarga(cg), choferActual.nombre))
-      );
+      // Busca cualquier carga abierta de hoy del chofer o unidad para nunca duplicar
+      // y respetar si Patio ya inició la ruta (EN_RUTA).
+      const cargaAbiertaUnidad = cargas.find((cg) => {
+        if (!esCargaAbierta(cg.estado)) return false;
+        const fechaDoc = cg.fechaOperacion || cg.fechaIso;
+        if (fechaDoc && fechaDoc !== fechaHoy) return false;
+
+        const nombreCh = obtenerChoferDeCarga(cg);
+        const esDelChofer =
+          cg.choferId === choferActual.id || coincideNombre(nombreCh, choferActual.nombre);
+        const esDeUnidad = cargaPerteneceAUnidadExacta(cg, unidadActual, unidades);
+
+        return esDelChofer || esDeUnidad;
+      });
 
       if (cargaAbiertaUnidad) {
         if (esCargaEnRuta(cargaAbiertaUnidad.estado)) {
-          reproducirSonidoChofer('SALIDA');
-          mostrarAviso(`Ruta ya activa para ${tituloUnidadActual}.`);
+          mostrarError(
+            `Patio ya inició esta ruta para ${
+              obtenerUnidadDeCarga(cargaAbiertaUnidad) || tituloUnidadActual
+            }. Solo debes finalizarla cuando termines.`
+          );
           return;
         }
         await updateDoc(doc(db, coleccion('cargas'), cargaAbiertaUnidad.id), {
@@ -1177,6 +1185,17 @@ function ContenidoChofer() {
 
   const iniciarRutaExistente = async (carga: CargaDoc) => {
     if (ocupado) return;
+
+    // Si Patio ya inició la ruta, el chofer no puede iniciarla ni re-iniciarla
+    if (esCargaEnRuta(carga.estado)) {
+      mostrarError(
+        `Patio ya inició esta ruta para ${
+          obtenerUnidadDeCarga(carga) || 'la unidad'
+        }. Solo corresponde finalizarla.`
+      );
+      return;
+    }
+
     if (unidadActual) {
       const ocupada = obtenerInfoUnidadEnRuta(unidadActual);
       if (ocupada) {
