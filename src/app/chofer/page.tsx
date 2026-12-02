@@ -53,6 +53,7 @@ import {
   Lock,
   CalendarClock,
   Box,
+  ClipboardCheck,
 } from 'lucide-react';
 
 interface CargaDoc {
@@ -114,6 +115,20 @@ interface RegistroLimpiezaDoc {
   fotoLimpieza?: string;
 }
 
+interface CierreUnidadDoc {
+  id: string;
+  unidadId?: string;
+  unidadNombre?: string;
+  choferId?: string;
+  choferNombre?: string;
+  kilometrajeFinal?: number | null;
+  kilometraje?: number | null;
+  fechaIso?: string;
+  fechaOperacion?: string;
+  horaTexto?: string;
+  creadoEn?: string;
+}
+
 type NivelTanque = 'VACIO' | '1/4' | '1/2' | '3/4' | 'LLENO';
 type TipoCapturaLavado = 'interior' | 'exterior' | 'caja';
 
@@ -171,6 +186,12 @@ function coincideNombre(a?: string, b?: string): boolean {
   const nb = normalizarTexto(b);
   if (!na || !nb) return false;
   return na === nb;
+}
+
+function esUsuarioMoctezuma(nombre?: string | null, correo?: string | null): boolean {
+  const n = normalizarTexto(nombre);
+  const c = normalizarTexto(correo);
+  return n.includes('moctezuma') || c.includes('moctezuma');
 }
 
 function unidadTieneCajaOBatea(u?: UnidadExtendida | null): boolean {
@@ -254,6 +275,22 @@ function obtenerDetalleModeloUnidad(u: UnidadExtendida): string {
     }
   }
   return unicos.join(' • ');
+}
+
+function perteneceAUnidad(
+  registro: { unidadId?: string; unidadNombre?: string },
+  unidad?: UnidadExtendida | null
+): boolean {
+  if (!unidad) return false;
+  if (registro.unidadId) {
+    return registro.unidadId === unidad.id;
+  }
+  const nomReg = normalizarTexto(registro.unidadNombre);
+  if (!nomReg) return false;
+  return (
+    nomReg === normalizarTexto(obtenerTituloUnidad(unidad)) ||
+    nomReg === normalizarTexto(unidad.nombre)
+  );
 }
 
 function cargaPerteneceAUnidadExacta(
@@ -400,6 +437,7 @@ function ContenidoChofer() {
     }>
   >([]);
   const [cierresHoyDocs, setCierresHoyDocs] = useState<Array<Record<string, unknown>>>([]);
+  const [historialCierres, setHistorialCierres] = useState<CierreUnidadDoc[]>([]);
   const [historialLimpieza, setHistorialLimpieza] = useState<RegistroLimpiezaDoc[]>([]);
 
   const [choferId, setChoferId] = useState<string>('');
@@ -415,6 +453,7 @@ function ContenidoChofer() {
   const seleccionManualUnidadRef = useRef<boolean>(false);
   const bloqueRevisionRef = useRef<HTMLDivElement | null>(null);
   const sincronizoCasillaCajaRef = useRef<string>('');
+  const sincronizoKmUnidadRef = useRef<string>('');
 
   const [pestana, setPestana] = useState<'ruta' | 'gasolina' | 'lavado' | 'cierre'>('ruta');
   const [mensajeEstado, setMensajeEstado] = useState<string | null>(null);
@@ -459,7 +498,7 @@ function ContenidoChofer() {
 
   const [destinoSinRemision, setDestinoSinRemision] = useState<string>('');
 
-  // Revisión de niveles + foto tablero obligatoria
+  // Revisión inicial / salida: kilometraje vinculado a la unidad + foto tablero obligatoria
   const [forzarRevisionSalida, setForzarRevisionSalida] = useState<boolean>(false);
   const [kmInicialHoy, setKmInicialHoy] = useState<number | null>(null);
   const [nivelCombustibleSalida, setNivelCombustibleSalida] = useState<NivelTanque>('3/4');
@@ -472,7 +511,7 @@ function ContenidoChofer() {
   const [fotoTableroSalida, setFotoTableroSalida] = useState<string>('');
   const [procesandoFotoTableroSalida, setProcesandoFotoTableroSalida] = useState<boolean>(false);
 
-  // Gasolina con IA y nivel del tanque (sin odómetro)
+  // Gasolina con IA y nivel del tanque
   const [litros, setLitros] = useState<string>('');
   const [monto, setMonto] = useState<string>('');
   const [nivelCombustibleGasolina, setNivelCombustibleGasolina] = useState<NivelTanque>('LLENO');
@@ -494,7 +533,7 @@ function ContenidoChofer() {
   const videoLavadoRef = useRef<HTMLVideoElement | null>(null);
   const streamLavadoRef = useRef<MediaStream | null>(null);
 
-  // Cierre de día + foto tablero obligatoria
+  // Cierre de día: libre avance de kilómetros (sin coincidir con cierre previo) + foto tablero obligatoria
   const [nivelCombustibleCierre, setNivelCombustibleCierre] = useState<NivelTanque>('1/2');
   const [kilometrajeCierre, setKilometrajeCierre] = useState<string>('');
   const [limpiezaEntrega, setLimpiezaEntrega] = useState<'LIMPIA' | 'REQUIERE_LAVADO'>('LIMPIA');
@@ -574,6 +613,10 @@ function ContenidoChofer() {
       collection(db, coleccion('reportes_flota')),
       where('tipo', '==', 'EVIDENCIA_LIMPIEZA')
     );
+    const qCierres = query(
+      collection(db, coleccion('reportes_flota')),
+      where('tipo', '==', 'CIERRE_DIA')
+    );
 
     const unsubC = onSnapshot(qChoferes, (snap) => {
       const lista = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Chofer));
@@ -624,10 +667,10 @@ function ContenidoChofer() {
         }));
       setRevisionesHoy(revs);
 
-      const cierres = allHoy.filter(
+      const cierresHoy = allHoy.filter(
         (r) => String(r.tipo || r.tipoReporte || '').toUpperCase() === 'CIERRE_DIA'
       );
-      setCierresHoyDocs(cierres);
+      setCierresHoyDocs(cierresHoy);
     });
 
     const unsubLim = onSnapshot(qLimpiezas, (snap) => {
@@ -639,6 +682,15 @@ function ContenidoChofer() {
       setHistorialLimpieza(lista);
     });
 
+    const unsubCierres = onSnapshot(qCierres, (snap) => {
+      const lista = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<CierreUnidadDoc, 'id'>),
+      }));
+      lista.sort((a, b) => String(b.creadoEn || '').localeCompare(String(a.creadoEn || '')));
+      setHistorialCierres(lista);
+    });
+
     return () => {
       unsubAuth();
       unsubC();
@@ -647,6 +699,7 @@ function ContenidoChofer() {
       unsubUsr();
       unsubRep();
       unsubLim();
+      unsubCierres();
     };
   }, []);
 
@@ -693,6 +746,13 @@ function ContenidoChofer() {
   const choferActual = useMemo(
     () => choferes.find((c) => c.id === choferId) || null,
     [choferes, choferId]
+  );
+
+  const esMoctezuma = useMemo(
+    () =>
+      esUsuarioMoctezuma(choferActual?.nombre, null) ||
+      esUsuarioMoctezuma(perfilActual?.nombre, perfilActual?.correo || usuarioAuth?.email),
+    [choferActual, perfilActual, usuarioAuth]
   );
 
   // Bloqueo de viajes en cualquier unidad si el chofer ya cerró el día hoy
@@ -1080,6 +1140,8 @@ function ContenidoChofer() {
     setChoferId(nuevoChoferId);
     aplicoPredeterminadoChoferRef.current = nuevoChoferId;
     seleccionManualUnidadRef.current = false;
+    sincronizoKmUnidadRef.current = '';
+    sincronizoCasillaCajaRef.current = '';
     setMensajeEstado(null);
     setErrorBanner(null);
     setJornadaCerradaInfo(null);
@@ -1113,11 +1175,15 @@ function ContenidoChofer() {
 
       if (!nuevaUnidadId) {
         seleccionManualUnidadRef.current = false;
+        sincronizoKmUnidadRef.current = '';
+        sincronizoCasillaCajaRef.current = '';
         setUnidadId('');
         setOrigenAsignacion(null);
         setCambiandoUnidad(false);
         setJornadaCerradaInfo(null);
         setForzarRevisionSalida(false);
+        setKilometrajeSalida('');
+        setKmInicialHoy(null);
         window.localStorage.removeItem(CLAVE_UNIDAD_STORAGE);
         return;
       }
@@ -1132,6 +1198,8 @@ function ContenidoChofer() {
       }
 
       seleccionManualUnidadRef.current = true;
+      sincronizoKmUnidadRef.current = '';
+      sincronizoCasillaCajaRef.current = '';
       setUnidadId(nuevaUnidadId);
       setOrigenAsignacion(origen);
       setCambiandoUnidad(false);
@@ -1186,6 +1254,33 @@ function ContenidoChofer() {
     [unidadParaCierre]
   );
 
+  // Último cierre de día registrado para la unidad seleccionada (referencia para kilometraje inicial)
+  const ultimoCierreUnidadActual = useMemo<CierreUnidadDoc | null>(() => {
+    if (!unidadActual) return null;
+    const cierresUnidad = historialCierres.filter((c) => {
+      if (!perteneceAUnidad(c, unidadActual)) return false;
+      const kmVal =
+        typeof c.kilometrajeFinal === 'number'
+          ? c.kilometrajeFinal
+          : typeof c.kilometraje === 'number'
+          ? c.kilometraje
+          : null;
+      return kmVal !== null && kmVal >= 0;
+    });
+    return cierresUnidad[0] || null;
+  }, [historialCierres, unidadActual]);
+
+  const kmEsperadoSalidaUnidadActual = useMemo<number | null>(() => {
+    if (!ultimoCierreUnidadActual) return null;
+    if (typeof ultimoCierreUnidadActual.kilometrajeFinal === 'number') {
+      return ultimoCierreUnidadActual.kilometrajeFinal;
+    }
+    if (typeof ultimoCierreUnidadActual.kilometraje === 'number') {
+      return ultimoCierreUnidadActual.kilometraje;
+    }
+    return null;
+  }, [ultimoCierreUnidadActual]);
+
   const unidadActualTieneCaja = useMemo(
     () => unidadTieneCajaOBatea(unidadActual),
     [unidadActual]
@@ -1196,7 +1291,7 @@ function ContenidoChofer() {
     [unidadParaCierre]
   );
 
-  // Sincronizar casilla "Unidad con caja" al cambiar de unidad, respetando si ya la marcó o si ya tiene registro hoy
+  // Sincronizar casilla "Unidad con caja" al cambiar de unidad
   useEffect(() => {
     if (!unidadActual) return;
     if (sincronizoCasillaCajaRef.current === unidadActual.id) return;
@@ -1209,14 +1304,11 @@ function ContenidoChofer() {
         (r.unidadConCaja === true ||
           r.incluyeLimpiezaCaja === true ||
           Boolean(r.fotoCaja)) &&
-        ((r.unidadId && r.unidadId === unidadActual.id) ||
-          (!r.unidadId &&
-            (normalizarTexto(r.unidadNombre) === normalizarTexto(tituloUnidadActual) ||
-              normalizarTexto(r.unidadNombre) === normalizarTexto(unidadActual.nombre))))
+        perteneceAUnidad(r, unidadActual)
     );
 
     setUnidadConCajaMarcada(unidadActualTieneCaja || tieneRegistroCajaHoy);
-  }, [unidadActual, tituloUnidadActual, unidadActualTieneCaja, historialLimpieza]);
+  }, [unidadActual, unidadActualTieneCaja, historialLimpieza]);
 
   const exigeCajaEnActual = unidadConCajaMarcada || unidadActualTieneCaja;
   const exigeCajaEnCierre = unidadCierreTieneCaja || unidadConCajaMarcada;
@@ -1234,12 +1326,8 @@ function ContenidoChofer() {
       };
     }
 
-    const registrosUnidad = historialLimpieza.filter(
-      (reg) =>
-        (reg.unidadId && reg.unidadId === unidadActual.id) ||
-        (!reg.unidadId &&
-          (normalizarTexto(reg.unidadNombre) === normalizarTexto(tituloUnidadActual) ||
-            normalizarTexto(reg.unidadNombre) === normalizarTexto(unidadActual.nombre)))
+    const registrosUnidad = historialLimpieza.filter((reg) =>
+      perteneceAUnidad(reg, unidadActual)
     );
 
     const ultimoGeneral =
@@ -1274,46 +1362,60 @@ function ContenidoChofer() {
       requiereLavadoGeneralHoy: requiereHoy,
       cajaLimpiaHoy,
     };
-  }, [historialLimpieza, unidadActual, tituloUnidadActual]);
+  }, [historialLimpieza, unidadActual]);
 
   // Verifica si la unidad de cierre (con caja/batea) ya tiene su limpieza de caja subida hoy
   const cajaCierreLimpiaHoy = useMemo(() => {
     if (!unidadParaCierre) return false;
     if (!exigeCajaEnCierre) return true;
     const hoyIso = obtenerFechaHoyIso();
-    const tituloCierre = obtenerTituloUnidad(unidadParaCierre);
 
     return historialLimpieza.some(
       (r) =>
         r.fechaIso === hoyIso &&
         (r.incluyeLimpiezaCaja === true || Boolean(r.fotoCaja)) &&
-        ((r.unidadId && r.unidadId === unidadParaCierre.id) ||
-          (!r.unidadId &&
-            (normalizarTexto(r.unidadNombre) === normalizarTexto(tituloCierre) ||
-              normalizarTexto(r.unidadNombre) === normalizarTexto(unidadParaCierre.nombre))))
+        perteneceAUnidad(r, unidadParaCierre)
     );
   }, [historialLimpieza, unidadParaCierre, exigeCajaEnCierre]);
 
   const revisionUnidadActual = useMemo(() => {
     if (!unidadActual) return null;
     return (
-      revisionesHoy.find(
-        (r) =>
-          (r.unidadId && r.unidadId === unidadActual.id) ||
-          (!r.unidadId &&
-            (normalizarTexto(r.unidadNombre) === normalizarTexto(tituloUnidadActual) ||
-              normalizarTexto(r.unidadNombre) === normalizarTexto(unidadActual.nombre)))
-      ) || null
+      revisionesHoy.find((r) => perteneceAUnidad(r, unidadActual)) || null
     );
-  }, [revisionesHoy, unidadActual, tituloUnidadActual]);
+  }, [revisionesHoy, unidadActual]);
 
   const salidaEnviadaHoy = revisionUnidadActual !== null && !forzarRevisionSalida;
 
+  // Sincronizar kilometraje inicial al cambiar de unidad o al tener revisión / último cierre
   useEffect(() => {
-    if (revisionUnidadActual?.kilometraje && kmInicialHoy === null) {
-      setKmInicialHoy(revisionUnidadActual.kilometraje);
+    if (!unidadActual) {
+      setKmInicialHoy(null);
+      return;
     }
-  }, [revisionUnidadActual, kmInicialHoy]);
+
+    if (typeof revisionUnidadActual?.kilometraje === 'number') {
+      setKmInicialHoy(revisionUnidadActual.kilometraje);
+    } else if (kmEsperadoSalidaUnidadActual !== null) {
+      setKmInicialHoy(kmEsperadoSalidaUnidadActual);
+    } else {
+      setKmInicialHoy(null);
+    }
+
+    const claveSincronia = `${unidadActual.id}:${kmEsperadoSalidaUnidadActual ?? 'none'}:${
+      revisionUnidadActual?.kilometraje ?? 'none'
+    }`;
+    if (sincronizoKmUnidadRef.current !== claveSincronia) {
+      sincronizoKmUnidadRef.current = claveSincronia;
+      if (typeof revisionUnidadActual?.kilometraje === 'number') {
+        setKilometrajeSalida(String(revisionUnidadActual.kilometraje));
+      } else if (kmEsperadoSalidaUnidadActual !== null) {
+        setKilometrajeSalida(String(kmEsperadoSalidaUnidadActual));
+      } else {
+        setKilometrajeSalida('');
+      }
+    }
+  }, [unidadActual, revisionUnidadActual, kmEsperadoSalidaUnidadActual]);
 
   useEffect(() => {
     if (!escanerAbierto) return;
@@ -1454,7 +1556,7 @@ function ContenidoChofer() {
 
   const guardarSoloRevision = async () => {
     if (ocupado) return;
-    if (!choferActual) {
+    if (!choferActual && !esMoctezuma) {
       mostrarError('Tu usuario aún no tiene un chofer vinculado.');
       return;
     }
@@ -1464,8 +1566,17 @@ function ContenidoChofer() {
     }
 
     const kmNum = kilometrajeSalida ? Number(kilometrajeSalida) : null;
-    if (!kmNum || kmNum <= 0) {
+    if (kmNum === null || Number.isNaN(kmNum) || kmNum < 0) {
       mostrarError('Ingresa el kilometraje inicial de la unidad para guardar la revisión.', true);
+      return;
+    }
+
+    // Coincidencia obligatoria únicamente en el kilometraje inicial / salida contra el último cierre de la unidad
+    if (kmEsperadoSalidaUnidadActual !== null && kmNum !== kmEsperadoSalidaUnidadActual) {
+      mostrarError(
+        `El kilometraje inicial (${kmNum}) debe coincidir con ${kmEsperadoSalidaUnidadActual} (último cierre de ${tituloUnidadActual}).`,
+        true
+      );
       return;
     }
 
@@ -1477,6 +1588,9 @@ function ContenidoChofer() {
       return;
     }
 
+    const nombreOperador = choferActual?.nombre || perfilActual?.nombre || 'Moctezuma';
+    const idOperador = choferActual?.id || perfilActual?.choferId || usuarioAuth?.uid || '';
+
     try {
       setOcupado(true);
       await addDoc(collection(db, coleccion('reportes_flota')), {
@@ -1486,14 +1600,15 @@ function ContenidoChofer() {
         unidadNombre: tituloUnidadActual,
         unidadModelo: obtenerDetalleModeloUnidad(unidadActual),
         unidadAnio: unidadActual.anio ?? null,
-        choferId: choferActual.id,
-        choferNombre: choferActual.nombre,
+        choferId: idOperador,
+        choferNombre: nombreOperador,
         nivelCombustible: nivelCombustibleSalida,
         aceite,
         anticongelante,
         llantas,
         limpieza: limpiezaSalida,
         kilometraje: kmNum,
+        kilometrajeEsperadoCierre: kmEsperadoSalidaUnidadActual,
         observaciones: observacionesSalida.trim(),
         fotoTableroSalida,
         fechaIso: obtenerFechaHoyIso(),
@@ -1524,7 +1639,7 @@ function ContenidoChofer() {
       );
       return;
     }
-    if (!choferActual) {
+    if (!choferActual && !esMoctezuma) {
       mostrarError('Tu usuario aún no tiene un chofer vinculado.');
       return;
     }
@@ -1547,6 +1662,9 @@ function ContenidoChofer() {
       return;
     }
 
+    const nombreOperador = choferActual?.nombre || perfilActual?.nombre || 'Moctezuma';
+    const idOperador = choferActual?.id || perfilActual?.choferId || usuarioAuth?.uid || '';
+
     try {
       setOcupado(true);
       const fechaHoy = obtenerFechaHoyIso();
@@ -1560,7 +1678,8 @@ function ContenidoChofer() {
 
         const nombreCh = obtenerChoferDeCarga(cg);
         const esDelChofer =
-          cg.choferId === choferActual.id || coincideNombre(nombreCh, choferActual.nombre);
+          (idOperador && cg.choferId === idOperador) ||
+          coincideNombre(nombreCh, nombreOperador);
         const esDeUnidad = cargaPerteneceAUnidadExacta(cg, unidadActual, unidades);
 
         return esDelChofer || esDeUnidad;
@@ -1580,7 +1699,7 @@ function ContenidoChofer() {
           unidadNombre: tituloUnidadActual,
           unidadModelo: modeloUnidad,
           unidadAnio: unidadActual.anio ?? null,
-          choferId: choferActual.id,
+          choferId: idOperador,
           fechaOperacion: fechaHoy,
           estado: 'EN_RUTA',
           horaSalida: ahoraIso,
@@ -1603,9 +1722,9 @@ function ContenidoChofer() {
         unidadModelo: modeloUnidad,
         unidadAnio: unidadActual.anio ?? null,
         unidad: tituloUnidadActual,
-        choferId: choferActual.id,
-        choferNombre: choferActual.nombre,
-        chofer: choferActual.nombre,
+        choferId: idOperador,
+        choferNombre: nombreOperador,
+        chofer: nombreOperador,
         destino: destinoSinRemision.trim() || 'Ruta sin remisiones',
         remisiones: [],
         vuelta: vueltasHoyUnidad + 1,
@@ -1758,7 +1877,7 @@ function ContenidoChofer() {
   const guardarGasolina = async (e: React.FormEvent) => {
     e.preventDefault();
     if (ocupado) return;
-    if (!choferActual) {
+    if (!choferActual && !esMoctezuma) {
       mostrarError('No se encontró tu perfil de chofer.');
       return;
     }
@@ -1772,6 +1891,9 @@ function ContenidoChofer() {
       return;
     }
 
+    const nombreOperador = choferActual?.nombre || perfilActual?.nombre || 'Moctezuma';
+    const idOperador = choferActual?.id || perfilActual?.choferId || usuarioAuth?.uid || '';
+
     try {
       setOcupado(true);
       await addDoc(collection(db, coleccion('reportes_flota')), {
@@ -1781,8 +1903,8 @@ function ContenidoChofer() {
         unidadNombre: tituloUnidadActual,
         unidadModelo: obtenerDetalleModeloUnidad(unidadActual),
         unidadAnio: unidadActual.anio ?? null,
-        choferId: choferActual.id,
-        choferNombre: choferActual.nombre,
+        choferId: idOperador,
+        choferNombre: nombreOperador,
         litros: litrosNum,
         monto: monto ? Number(monto) : null,
         nivelCombustibleDespues: nivelCombustibleGasolina,
@@ -1811,7 +1933,7 @@ function ContenidoChofer() {
   const guardarEvidenciaLimpieza = async (e: React.FormEvent) => {
     e.preventDefault();
     if (ocupado) return;
-    if (!choferActual) {
+    if (!choferActual && !esMoctezuma) {
       mostrarError('No se encontró tu perfil de chofer.');
       return;
     }
@@ -1842,6 +1964,8 @@ function ContenidoChofer() {
 
     const hoyIso = obtenerFechaHoyIso();
     const proximoLavado = subioAmbosUnidad ? sumarDiasIso(hoyIso, 3) : null;
+    const nombreOperador = choferActual?.nombre || perfilActual?.nombre || 'Moctezuma';
+    const idOperador = choferActual?.id || perfilActual?.choferId || usuarioAuth?.uid || '';
 
     try {
       setOcupado(true);
@@ -1852,15 +1976,16 @@ function ContenidoChofer() {
         unidadNombre: tituloUnidadActual,
         unidadModelo: obtenerDetalleModeloUnidad(unidadActual),
         unidadAnio: unidadActual.anio ?? null,
-        choferId: choferActual.id,
-        choferNombre: choferActual.nombre,
+        choferId: idOperador,
+        choferNombre: nombreOperador,
         unidadConCaja: unidadConCajaMarcada,
         incluyeLavadoUnidad: subioAmbosUnidad,
         incluyeLimpiezaCaja: subioCaja,
         fotoInterior: fotoInteriorCamara || '',
         fotoExterior: fotoExteriorCamara || '',
         fotoCaja: subioCaja ? fotoCajaCamara : '',
-        fotoLimpieza: (subioCaja ? fotoCajaCamara : '') || fotoExteriorCamara || fotoInteriorCamara || '',
+        fotoLimpieza:
+          (subioCaja ? fotoCajaCamara : '') || fotoExteriorCamara || fotoInteriorCamara || '',
         fechaLavado: hoyIso,
         fechaProximoLavado: proximoLavado,
         comentarioLimpieza: comentarioLimpieza.trim(),
@@ -1876,9 +2001,9 @@ function ContenidoChofer() {
       setComentarioLimpieza('');
       mostrarAviso(
         subioAmbosUnidad
-          ? `Evidencia guardada (${formatearFechaCortaEs(hoyIso)}). Próximo lavado de unidad: ${formatearFechaCortaEs(
-              proximoLavado!
-            )}.`
+          ? `Evidencia guardada (${formatearFechaCortaEs(
+              hoyIso
+            )}). Próximo lavado de unidad: ${formatearFechaCortaEs(proximoLavado!)}.`
           : `Evidencia de limpieza diaria de caja guardada para ${tituloUnidadActual}.`
       );
     } catch (err) {
@@ -1925,7 +2050,7 @@ function ContenidoChofer() {
   const guardarCierreDia = async (e: React.FormEvent) => {
     e.preventDefault();
     if (ocupado) return;
-    if (!choferActual) {
+    if (!choferActual && !esMoctezuma) {
       mostrarError('No se encontró tu perfil de chofer.');
       return;
     }
@@ -1939,6 +2064,20 @@ function ContenidoChofer() {
       );
       return;
     }
+
+    const kmFinalNum = kilometrajeCierre ? Number(kilometrajeCierre) : null;
+    if (
+      kmFinalNum !== null &&
+      !Number.isNaN(kmFinalNum) &&
+      kmInicialHoy !== null &&
+      kmFinalNum < kmInicialHoy
+    ) {
+      mostrarError(
+        `El kilometraje final (${kmFinalNum}) no puede ser menor al kilometraje inicial de hoy (${kmInicialHoy}).`
+      );
+      return;
+    }
+
     if (!fotoTableroCierre) {
       mostrarError('La foto del tablero final es obligatoria para cerrar el día.');
       return;
@@ -1949,11 +2088,12 @@ function ContenidoChofer() {
     }
 
     const horaCierre = obtenerHoraActualTexto();
-    const kmFinalNum = kilometrajeCierre ? Number(kilometrajeCierre) : null;
     const kmRecorridos =
       kmFinalNum !== null && kmInicialHoy !== null && kmFinalNum >= kmInicialHoy
         ? kmFinalNum - kmInicialHoy
         : null;
+    const nombreOperador = choferActual?.nombre || perfilActual?.nombre || 'Moctezuma';
+    const idOperador = choferActual?.id || perfilActual?.choferId || usuarioAuth?.uid || '';
 
     try {
       setOcupado(true);
@@ -1965,8 +2105,8 @@ function ContenidoChofer() {
         unidadNombre: tituloUnidadCierre,
         unidadModelo: obtenerDetalleModeloUnidad(unidadParaCierre),
         unidadAnio: unidadParaCierre.anio ?? null,
-        choferId: choferActual.id,
-        choferNombre: choferActual.nombre,
+        choferId: idOperador,
+        choferNombre: nombreOperador,
         nivelCombustible: nivelCombustibleCierre,
         kilometrajeFinal: kmFinalNum,
         kilometrajeInicial: kmInicialHoy,
@@ -2061,6 +2201,13 @@ function ContenidoChofer() {
     </div>
   );
 
+  const kmSalidaNum = kilometrajeSalida ? Number(kilometrajeSalida) : null;
+  const kmSalidaCoincideConCierre =
+    kmEsperadoSalidaUnidadActual === null ||
+    (kmSalidaNum !== null &&
+      !Number.isNaN(kmSalidaNum) &&
+      kmSalidaNum === kmEsperadoSalidaUnidadActual);
+
   const renderBloqueRevision = () => {
     if (salidaEnviadaHoy) {
       return (
@@ -2074,7 +2221,7 @@ function ContenidoChofer() {
         >
           <span className="text-xs font-bold inline-flex items-center gap-1.5">
             <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-            Revisión de niveles de hoy completada
+            Revisión de niveles de hoy completada ({tituloUnidadActual})
             {kmInicialHoy !== null ? ` • Km inicial: ${kmInicialHoy}` : ''}
           </span>
           <button
@@ -2101,15 +2248,22 @@ function ContenidoChofer() {
             : 'bg-amber-50/60 border-amber-300'
         }`}
       >
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2">
             <Wrench className="w-4 h-4 text-amber-500 shrink-0" />
             <div>
-              <p className="text-xs font-extrabold uppercase tracking-wide text-amber-500">
-                Revisión de niveles y unidad
+              <p className="text-xs font-extrabold uppercase tracking-wide text-amber-500 flex items-center gap-1.5">
+                <span>Auditoría y revisión de salida</span>
+                {esMoctezuma && (
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                    Moctezuma
+                  </span>
+                )}
               </p>
               <p className={`text-[11px] ${esOscuro ? 'text-slate-400' : 'text-slate-600'}`}>
-                Revisa combustible, niveles, llantas, kilometraje y foto obligatoria del tablero
+                {unidadActual
+                  ? `Unidad: ${tituloUnidadActual} • Kilometraje inicial, niveles y foto del tablero`
+                  : 'Revisa combustible, niveles, llantas, kilometraje y foto obligatoria del tablero'}
               </p>
             </div>
           </div>
@@ -2156,17 +2310,43 @@ function ContenidoChofer() {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label className="block text-xs font-bold mb-1">Kilometraje *</label>
+            <label className="block text-xs font-bold mb-1">
+              Kilometraje inicial ({tituloUnidadActual || 'unidad'}) *
+            </label>
             <input
               type="number"
               inputMode="numeric"
               required
-              placeholder="Ej. 48250"
+              placeholder={
+                kmEsperadoSalidaUnidadActual !== null
+                  ? String(kmEsperadoSalidaUnidadActual)
+                  : 'Ej. 48250'
+              }
               value={kilometrajeSalida}
               onChange={(e) => setKilometrajeSalida(e.target.value)}
-              className={claseCampo}
+              className={`${claseCampo} ${
+                kmEsperadoSalidaUnidadActual !== null && !kmSalidaCoincideConCierre
+                  ? 'border-rose-500 focus:border-rose-500'
+                  : ''
+              }`}
             />
+            {kmEsperadoSalidaUnidadActual !== null ? (
+              <p
+                className={`text-[11px] font-bold mt-1 ${
+                  kmSalidaCoincideConCierre ? 'text-emerald-400' : 'text-rose-400'
+                }`}
+              >
+                Debe coincidir con {kmEsperadoSalidaUnidadActual}
+              </p>
+            ) : (
+              <p className={`text-[11px] mt-1 ${esOscuro ? 'text-slate-400' : 'text-slate-500'}`}>
+                {unidadActual
+                  ? `Sin cierre previo registrado para ${tituloUnidadActual}`
+                  : 'Selecciona una unidad para ver su kilometraje de cierre'}
+              </p>
+            )}
           </div>
+
           <div>
             <label className="block text-xs font-bold mb-1">Observaciones (opcional)</label>
             <input
@@ -2240,20 +2420,36 @@ function ContenidoChofer() {
 
         <button
           type="button"
-          disabled={ocupado || !unidadActual || !choferActual || !fotoTableroSalida}
+          disabled={
+            ocupado ||
+            !unidadActual ||
+            (!choferActual && !esMoctezuma) ||
+            !fotoTableroSalida ||
+            !kmSalidaCoincideConCierre
+          }
           onClick={guardarSoloRevision}
           className="w-full py-3 px-4 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow transition"
         >
-          <Wrench className="w-4 h-4" />
-          <span>{ocupado ? 'Guardando revisión...' : 'Guardar Revisión de Niveles'}</span>
+          <ClipboardCheck className="w-4 h-4" />
+          <span>{ocupado ? 'Guardando revisión...' : 'Guardar Revisión y Auditoría'}</span>
         </button>
       </div>
     );
   };
 
+  const kmCierreNum = kilometrajeCierre ? Number(kilometrajeCierre) : null;
+  const kmCierreMenorQueInicial =
+    kmCierreNum !== null &&
+    !Number.isNaN(kmCierreNum) &&
+    kmInicialHoy !== null &&
+    kmCierreNum < kmInicialHoy;
+
   const kmCalculadosPreview =
-    kilometrajeCierre && kmInicialHoy !== null && Number(kilometrajeCierre) >= kmInicialHoy
-      ? Number(kilometrajeCierre) - kmInicialHoy
+    kmCierreNum !== null &&
+    !Number.isNaN(kmCierreNum) &&
+    kmInicialHoy !== null &&
+    kmCierreNum >= kmInicialHoy
+      ? kmCierreNum - kmInicialHoy
       : null;
 
   const unidadMostrada = pestana === 'cierre' ? unidadParaCierre : unidadActual;
@@ -2261,7 +2457,8 @@ function ContenidoChofer() {
   const detalleModeloMostrado = unidadMostrada
     ? obtenerDetalleModeloUnidad(unidadMostrada)
     : '';
-  const nombreChoferFijo = choferActual?.nombre || perfilActual?.nombre || 'Chofer';
+  const nombreChoferFijo =
+    choferActual?.nombre || perfilActual?.nombre || (esMoctezuma ? 'Moctezuma' : 'Chofer');
   const cierreBloqueadoAotraUnidad = pestana === 'cierre' && Boolean(unidadInicioJornada);
 
   const renderTarjetaFotoLavado = (
@@ -2431,11 +2628,15 @@ function ContenidoChofer() {
                 className="text-xs font-bold uppercase tracking-wide flex items-center gap-1.5 text-amber-500"
               >
                 <UserCheck className="w-4 h-4" />
-                Chofer
+                Chofer / Auditoría
               </label>
-              {(choferActual || bloquearNombreChofer) && (
+              {(choferActual || bloquearNombreChofer || esMoctezuma) && (
                 <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                  {bloquearNombreChofer ? 'Tu perfil' : 'Identificado'}
+                  {esMoctezuma
+                    ? 'Moctezuma • Auditoría'
+                    : bloquearNombreChofer
+                    ? 'Tu perfil'
+                    : 'Identificado'}
                 </span>
               )}
             </div>
@@ -2490,7 +2691,7 @@ function ContenidoChofer() {
               )}
             </div>
 
-            {bloquearNombreChofer && !choferVinculadoSesion && (
+            {bloquearNombreChofer && !choferVinculadoSesion && !esMoctezuma && (
               <p className="text-[11px] text-amber-400">
                 Tu cuenta aún no tiene un chofer vinculado en Catálogos (Usuarios y Módulos).
               </p>
@@ -2564,6 +2765,9 @@ function ContenidoChofer() {
                   <p className={`text-xs ${esOscuro ? 'text-slate-400' : 'text-slate-500'}`}>
                     {unidadMostrada.placas || 'Sin placas'}
                     {detalleModeloMostrado ? ` • ${detalleModeloMostrado}` : ''}
+                    {kmEsperadoSalidaUnidadActual !== null
+                      ? ` • Último cierre: ${kmEsperadoSalidaUnidadActual} km`
+                      : ''}
                   </p>
                 </div>
 
@@ -2680,7 +2884,7 @@ function ContenidoChofer() {
 
         {pestana === 'ruta' && (
           <section className="space-y-4">
-            {!choferActual && !unidadActual ? (
+            {!choferActual && !unidadActual && !esMoctezuma ? (
               <div className={`border rounded-2xl p-8 text-center text-sm ${claseTarjeta}`}>
                 Escanea el QR de tu unidad o selecciona tu vehículo arriba para revisar salida e
                 iniciar ruta.
@@ -2695,7 +2899,7 @@ function ContenidoChofer() {
                       ? `${tituloUnidadActual}${
                           detalleModeloMostrado ? ` (${detalleModeloMostrado})` : ''
                         }`
-                      : choferActual?.nombre}
+                      : nombreChoferFijo}
                   </p>
                 </div>
 
@@ -2715,7 +2919,12 @@ function ContenidoChofer() {
 
                   <button
                     type="button"
-                    disabled={ocupado || !unidadActual || !choferActual || jornadaCerradaHoy}
+                    disabled={
+                      ocupado ||
+                      !unidadActual ||
+                      (!choferActual && !esMoctezuma) ||
+                      jornadaCerradaHoy
+                    }
                     onClick={iniciarRutaSinRemision}
                     className="w-full py-3.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow transition"
                   >
@@ -2851,6 +3060,17 @@ function ContenidoChofer() {
 
         {pestana === 'gasolina' && (
           <form onSubmit={guardarGasolina} className={`border rounded-2xl p-4 space-y-4 ${claseTarjeta}`}>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <p className="text-xs font-extrabold uppercase tracking-wide text-amber-500">
+                Gasolina — {tituloUnidadActual || 'Selecciona una unidad arriba'}
+              </p>
+              {unidadActual?.placas && (
+                <span className={`text-xs ${esOscuro ? 'text-slate-400' : 'text-slate-500'}`}>
+                  Placas: {unidadActual.placas}
+                </span>
+              )}
+            </div>
+
             <div
               className={`rounded-xl border p-3 space-y-2.5 ${
                 esOscuro
@@ -2984,7 +3204,7 @@ function ContenidoChofer() {
 
             <button
               type="submit"
-              disabled={ocupado || leyendoTicketIa}
+              disabled={ocupado || leyendoTicketIa || !unidadActual}
               className="w-full py-3 px-4 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 shadow transition"
             >
               <Fuel className="w-4 h-4" />
@@ -3005,14 +3225,16 @@ function ContenidoChofer() {
             <div>
               <h2 className="text-base font-extrabold flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-sky-400" />
-                <span>Evidencia de Limpieza y Lavado</span>
+                <span>
+                  Evidencia de Limpieza y Lavado
+                  {tituloUnidadActual ? ` — ${tituloUnidadActual}` : ''}
+                </span>
               </h2>
               <p className={`text-xs mt-0.5 ${esOscuro ? 'text-slate-400' : 'text-slate-500'}`}>
                 Captura las fotos en vivo con cámara (no se permite subir fotos de galería)
               </p>
             </div>
 
-            {/* Recordatorio permanente y contador automático de 3 días */}
             <div
               className={`rounded-xl border p-3.5 space-y-2 ${
                 estadoLavadoUnidad.requiereLavadoGeneralHoy
@@ -3086,7 +3308,6 @@ function ContenidoChofer() {
               </div>
             </div>
 
-            {/* Casilla "Unidad con caja" */}
             <label
               className={`rounded-xl border p-3.5 flex items-center justify-between gap-3 cursor-pointer transition ${
                 unidadConCajaMarcada
@@ -3119,8 +3340,13 @@ function ContenidoChofer() {
                     <Box className="w-4 h-4 text-amber-400" />
                     <span>Unidad con caja</span>
                   </span>
-                  <span className={`text-[11px] block ${esOscuro ? 'text-slate-400' : 'text-slate-500'}`}>
-                    Activa esta casilla si tu unidad tiene caja para habilitar la foto diaria de la caja
+                  <span
+                    className={`text-[11px] block ${
+                      esOscuro ? 'text-slate-400' : 'text-slate-500'
+                    }`}
+                  >
+                    Activa esta casilla si tu unidad tiene caja para habilitar la foto diaria de la
+                    caja
                   </span>
                 </div>
               </div>
@@ -3130,7 +3356,6 @@ function ContenidoChofer() {
               <p className="text-xs font-semibold text-rose-400">{errorCamaraLavado}</p>
             )}
 
-            {/* Espacio desplegable al marcar "Unidad con caja" */}
             {unidadConCajaMarcada &&
               renderTarjetaFotoLavado(
                 'Foto de la Caja limpia',
@@ -3141,7 +3366,6 @@ function ContenidoChofer() {
                 !estadoLavadoUnidad.cajaLimpiaHoy
               )}
 
-            {/* Fotos cada 3 días: Interior y Exterior de la unidad */}
             <div className="space-y-3">
               <p className="text-xs font-extrabold uppercase tracking-wide text-sky-400">
                 Lavado de unidad (cada 3 días — Interior y Exterior)
@@ -3179,6 +3403,7 @@ function ContenidoChofer() {
               type="submit"
               disabled={
                 ocupado ||
+                !unidadActual ||
                 (!(unidadConCajaMarcada && fotoCajaCamara) &&
                   (!fotoInteriorCamara || !fotoExteriorCamara))
               }
@@ -3248,7 +3473,7 @@ function ContenidoChofer() {
                 </h2>
                 <p className={`text-xs mt-0.5 ${esOscuro ? 'text-slate-400' : 'text-slate-500'}`}>
                   {tituloUnidadCierre
-                    ? `Sincronizado con la unidad con la que iniciaste hoy: ${tituloUnidadCierre}`
+                    ? `Sincronizado con la unidad: ${tituloUnidadCierre} • Captura el kilometraje acumulado al regresar`
                     : 'Reporta gasolina, kilometraje final, foto del tablero, limpieza y estado físico al regresar'}
                 </p>
               </div>
@@ -3277,7 +3502,9 @@ function ContenidoChofer() {
 
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1">
-                  <label className="block text-xs font-bold">Kilometraje final al regresar</label>
+                  <label className="block text-xs font-bold">
+                    Kilometraje final al regresar (acumulado)
+                  </label>
                   {kmCalculadosPreview !== null && (
                     <span className="text-[11px] font-bold text-emerald-400">
                       Recorrido hoy: +{kmCalculadosPreview} km
@@ -3287,11 +3514,25 @@ function ContenidoChofer() {
                 <input
                   type="number"
                   inputMode="numeric"
-                  placeholder="Ej. 48410"
+                  placeholder={
+                    kmInicialHoy !== null ? `Mayor o igual a ${kmInicialHoy}` : 'Ej. 48410'
+                  }
                   value={kilometrajeCierre}
                   onChange={(e) => setKilometrajeCierre(e.target.value)}
-                  className={claseCampo}
+                  className={`${claseCampo} ${
+                    kmCierreMenorQueInicial ? 'border-rose-500 focus:border-rose-500' : ''
+                  }`}
                 />
+                {kmCierreMenorQueInicial ? (
+                  <p className="text-[11px] font-bold text-rose-400 mt-1">
+                    No puede ser menor al kilometraje inicial de hoy ({kmInicialHoy})
+                  </p>
+                ) : (
+                  <p className={`text-[11px] mt-1 ${esOscuro ? 'text-slate-400' : 'text-slate-500'}`}>
+                    Libre avance según lo recorrido en la jornada
+                    {kmInicialHoy !== null ? ` (Km inicial hoy: ${kmInicialHoy})` : ''}
+                  </p>
+                )}
               </div>
 
               <div
@@ -3497,6 +3738,7 @@ function ContenidoChofer() {
                 disabled={
                   ocupado ||
                   !fotoTableroCierre ||
+                  kmCierreMenorQueInicial ||
                   (exigeCajaEnCierre && !cajaCierreLimpiaHoy)
                 }
                 className="w-full py-3.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow transition"
