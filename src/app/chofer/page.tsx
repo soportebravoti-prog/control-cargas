@@ -1095,7 +1095,14 @@ function ContenidoChofer() {
       if (!cg.unidadId) {
         const nombreNorm = normalizarTexto(obtenerUnidadDeCarga(cg));
         if (nombreNorm) {
-          mapa.set(nombreNorm, info);
+          const candidatasMismoNombre = unidades.filter((item) => {
+            const tItem = normalizarTexto(obtenerTituloUnidad(item));
+            const nItem = normalizarTexto(item.nombre);
+            return tItem === nombreNorm || nItem === nombreNorm;
+          });
+          if (candidatasMismoNombre.length <= 1) {
+            mapa.set(nombreNorm, info);
+          }
         }
       }
     }
@@ -1732,6 +1739,7 @@ function ContenidoChofer() {
     }
   };
 
+  // Aislamiento estricto por unidadActual (y choferActual cuando la carga ya tiene chofer asignado)
   const cargasActivasVisibles = useMemo(() => {
     const hoyIso = obtenerFechaHoyIso();
     const abiertasHoy = cargas.filter((cg) => {
@@ -1742,20 +1750,33 @@ function ContenidoChofer() {
 
     if (!choferActual && !unidadActual) return [];
 
+    if (unidadActual) {
+      return abiertasHoy.filter((cg) => {
+        if (!cargaPerteneceAUnidadExacta(cg, unidadActual, unidades)) return false;
+        if (!choferActual) return true;
+
+        const nombreCh = obtenerChoferDeCarga(cg);
+        const mismoChofer = cg.choferId
+          ? cg.choferId === choferActual.id
+          : coincideNombre(nombreCh, choferActual.nombre);
+
+        if ((cg.choferId || nombreCh) && !mismoChofer) {
+          return false;
+        }
+        return true;
+      });
+    }
+
     if (choferActual) {
-      const delChofer = abiertasHoy.filter((cg) => {
+      return abiertasHoy.filter((cg) => {
         const nombreCh = obtenerChoferDeCarga(cg);
         return cg.choferId
           ? cg.choferId === choferActual.id
           : coincideNombre(nombreCh, choferActual.nombre);
       });
-      if (delChofer.length > 0) return delChofer;
     }
 
-    return abiertasHoy.filter(
-      (cg) =>
-        unidadActual !== null && cargaPerteneceAUnidadExacta(cg, unidadActual, unidades)
-    );
+    return [];
   }, [cargas, choferActual, unidadActual, unidades]);
 
   const handleFotoTableroSalida = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1893,14 +1914,7 @@ function ContenidoChofer() {
         if (!esCargaAbierta(cg.estado)) return false;
         const fechaDoc = cg.fechaOperacion || cg.fechaIso;
         if (fechaDoc && fechaDoc !== fechaHoy) return false;
-
-        const nombreCh = obtenerChoferDeCarga(cg);
-        const esDelChofer =
-          (idOperador && cg.choferId === idOperador) ||
-          coincideNombre(nombreCh, nombreOperador);
-        const esDeUnidad = cargaPerteneceAUnidadExacta(cg, unidadActual, unidades);
-
-        return esDelChofer || esDeUnidad;
+        return cargaPerteneceAUnidadExacta(cg, unidadActual, unidades);
       });
 
       if (cargaAbiertaUnidad) {
@@ -1918,6 +1932,8 @@ function ContenidoChofer() {
           unidadModelo: modeloUnidad,
           unidadAnio: unidadActual.anio ?? null,
           choferId: idOperador,
+          choferNombre: nombreOperador,
+          chofer: nombreOperador,
           fechaOperacion: fechaHoy,
           estado: 'EN_RUTA',
           horaSalida: ahoraIso,
@@ -1971,6 +1987,13 @@ function ContenidoChofer() {
     if (jornadaCerradaHoy) {
       mostrarError(
         'Ya cerraste tu jornada el día de hoy. No puedes iniciar viajes en ninguna unidad.'
+      );
+      return;
+    }
+
+    if (unidadActual && !cargaPerteneceAUnidadExacta(carga, unidadActual, unidades)) {
+      mostrarError(
+        `Esta ruta pertenece a otra unidad (${obtenerUnidadDeCarga(carga) || 'unidad'}), no a ${tituloUnidadActual}.`
       );
       return;
     }
@@ -2031,6 +2054,13 @@ function ContenidoChofer() {
 
   const finalizarRuta = async (carga: CargaDoc) => {
     if (ocupado) return;
+
+    if (unidadActual && !cargaPerteneceAUnidadExacta(carga, unidadActual, unidades)) {
+      mostrarError(
+        `Esta ruta pertenece a otra unidad (${obtenerUnidadDeCarga(carga) || 'unidad'}), no a ${tituloUnidadActual}.`
+      );
+      return;
+    }
 
     if (!salidaEnviadaHoy) {
       mostrarError(
@@ -2372,7 +2402,16 @@ function ContenidoChofer() {
         if (!esCargaAbierta(cg.estado)) return false;
         const fechaDoc = cg.fechaOperacion || cg.fechaIso;
         if (fechaDoc && fechaDoc !== fechaHoy) return false;
-        return cargaPerteneceAUnidadExacta(cg, unidadParaCierre, unidades);
+        if (!cargaPerteneceAUnidadExacta(cg, unidadParaCierre, unidades)) return false;
+
+        const nombreCh = obtenerChoferDeCarga(cg);
+        const mismoChofer = cg.choferId
+          ? cg.choferId === idOperador
+          : coincideNombre(nombreCh, nombreOperador);
+        if ((cg.choferId || nombreCh) && !mismoChofer) {
+          return false;
+        }
+        return true;
       });
 
       for (const cg of cargasDeUnidadCierre) {
@@ -2398,7 +2437,7 @@ function ContenidoChofer() {
         descripcionDano: tieneGolpeODano ? descripcionDano.trim() : '',
         litrosDia,
         montoGasolinaDia,
-        cargasCount: cargasUnidadHoy.length,
+        cargasCount: cargasDeUnidadCierre.length,
         incluyeLavado,
         estadoLavadoTexto,
         revisionResumen,
