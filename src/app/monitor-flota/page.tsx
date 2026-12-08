@@ -1,1008 +1,952 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   db,
   coleccion,
-  coleccionUsuarios,
+  Carga,
   Unidad,
-  Chofer,
   obtenerTituloUnidad,
 } from '@/lib/firebase';
-import { useAuth } from '@/context/AuthContext';
-import { BotonTema, useTemaApp } from '@/components/BotonTema';
-import { IndicadorEstadoUnidad } from '@/components/IndicadorEstadoUnidad';
-import { IndicadorEstadoChofer } from '@/components/IndicadorEstadoChofer';
+import { descargarCargasCSV } from '@/lib/exportarCargas';
+import { DesbloqueoAudioModal } from '@/components/DesbloqueoAudioModal';
+import { PanelAvisos } from '@/components/PanelAvisos';
 import ProteccionModulo from '@/components/ProteccionModulo';
 import BarraSesionModulo from '@/components/BarraSesionModulo';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import {
-  Home,
-  Truck,
-  Users,
-  AlertTriangle,
-  QrCode,
-  X,
-  Camera,
-  Shield,
-  FileText,
-  Download,
   Search,
-  Lock,
+  Truck,
+  CheckCircle,
+  Clock,
+  Settings,
+  Radio,
+  Download,
+  Home,
+  Timer,
+  FileCheck2,
+  AlertTriangle,
+  Activity,
+  Flag,
+  CalendarSync,
 } from 'lucide-react';
 
-interface FotosUnidadExt {
-  frente?: string;
-  trasera?: string;
-  costadoIzq?: string;
-  costadoDer?: string;
-  tarjetaCirculacion?: string;
-  polizaSeguro?: string;
+interface UnidadDemorada {
+  nombre: string;
+  minutos: number;
 }
 
-type UnidadExt = Unidad & {
-  tipo?: string;
-  serie?: string;
-  poliza?: string;
-  seguroVence?: string | null;
-  tarjetaFolio?: string;
-  tarjetaVence?: string | null;
-  fotos?: FotosUnidadExt;
-};
-
-type ChoferExt = Chofer & {
-  correo?: string;
-  licenciaNumero?: string;
-  licenciaTipo?: string;
-  licenciaVence?: string | null;
-  ineFolio?: string;
-};
-
-interface CargaEstadoDoc {
+interface ChoferMonitor {
   id: string;
+  nombre?: string;
+  licencia?: string;
+  licenciaUrl?: string;
+  fotoLicencia?: string;
+  numeroLicencia?: string;
+  folioLicencia?: string;
+  vigenciaLicencia?: string;
+  fechaVencimientoLicencia?: string;
+  licenciaVencida?: boolean;
+  tieneLicencia?: boolean;
+}
+
+type CargaExtendida = Carga & {
   unidadId?: string;
-  unidadNombre?: string;
-  unidad?: string;
+  unidadModelo?: string;
   unidadAnio?: string | number | null;
   choferId?: string;
-  choferNombre?: string;
-  chofer?: string;
-  destino?: string;
-  estado?: string;
-  fechaOperacion?: string;
-  fechaIso?: string;
+  asignadoPor?: string;
+  asignadoPorEmail?: string | null;
+};
+
+function obtenerFechaLocalIso(): string {
+  return new Date().toLocaleDateString('en-CA');
 }
 
-function normalizarTexto(txt?: string | number | null): string {
-  return String(txt || '')
+function normalizarTexto(txt?: string | null): string {
+  return (txt || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .trim()
     .toLowerCase();
 }
 
-function coincideChoferEstricto(cg: CargaEstadoDoc, ch: ChoferExt): boolean {
-  if (cg.choferId) return cg.choferId === ch.id;
-  const nombreCarga = normalizarTexto(cg.choferNombre || cg.chofer);
-  const nombreChofer = normalizarTexto(ch.nombre);
-  return Boolean(nombreCarga && nombreChofer && nombreCarga === nombreChofer);
+function obtenerEtiquetaCuenta(carga: CargaExtendida): string {
+  const directo = (carga.asignadoPor || '').trim();
+  if (directo) return directo;
+  const email = (carga.asignadoPorEmail || '').trim();
+  if (email) return email;
+  return 'Cuenta no registrada';
 }
 
-function cargaCorrespondeAUnidad(
-  cg: CargaEstadoDoc,
-  u: UnidadExt,
-  todasLasUnidades: UnidadExt[]
-): boolean {
-  if (cg.unidadId) return cg.unidadId === u.id;
+function choferSinLicenciaRegistrada(ch?: ChoferMonitor | null): boolean {
+  if (!ch) return true;
+  if (ch.tieneLicencia === false || ch.licenciaVencida === true) return true;
 
-  const nombreCarga = normalizarTexto(cg.unidadNombre || cg.unidad);
-  if (!nombreCarga) return false;
+  const tieneDatoLicencia = Boolean(
+    (ch.licencia && String(ch.licencia).trim()) ||
+      (ch.licenciaUrl && String(ch.licenciaUrl).trim()) ||
+      (ch.fotoLicencia && String(ch.fotoLicencia).trim()) ||
+      (ch.numeroLicencia && String(ch.numeroLicencia).trim()) ||
+      (ch.folioLicencia && String(ch.folioLicencia).trim()) ||
+      (ch.vigenciaLicencia && String(ch.vigenciaLicencia).trim()) ||
+      (ch.fechaVencimientoLicencia && String(ch.fechaVencimientoLicencia).trim())
+  );
 
-  const tituloUnidad = normalizarTexto(obtenerTituloUnidad(u));
-  const nombreUnidad = normalizarTexto(u.nombre);
-  const coincideTexto = nombreCarga === tituloUnidad || nombreCarga === nombreUnidad;
-  if (!coincideTexto) return false;
+  if (!tieneDatoLicencia) return true;
 
-  if (
-    cg.unidadAnio !== undefined &&
-    cg.unidadAnio !== null &&
-    String(cg.unidadAnio).trim() !== '' &&
-    u.anio !== undefined &&
-    u.anio !== null &&
-    String(u.anio).trim() !== '' &&
-    String(cg.unidadAnio).trim() !== String(u.anio).trim()
-  ) {
-    return false;
-  }
-
-  const duplicados = todasLasUnidades.filter((item) => {
-    const tItem = normalizarTexto(obtenerTituloUnidad(item));
-    const nItem = normalizarTexto(item.nombre);
-    return tItem === nombreCarga || nItem === nombreCarga;
-  }).length;
-
-  return duplicados <= 1;
-}
-
-function esEstadoEnRuta(estado?: string): boolean {
-  const limpio = normalizarTexto(estado).replace(/\s+/g, '_');
-  return limpio.includes('ruta') || limpio.includes('salio') || limpio.includes('transito');
-}
-
-function esEstadoCargando(estado?: string): boolean {
-  const limpio = normalizarTexto(estado).replace(/\s+/g, '_');
-  return limpio.includes('carg');
-}
-
-function esEstadoActivoOperativo(estado?: string): boolean {
-  return esEstadoEnRuta(estado) || esEstadoCargando(estado);
-}
-
-function estadoVigenciaFecha(fechaIso?: string | null): {
-  etiqueta: string;
-  clase: string;
-} {
-  if (!fechaIso) {
-    return {
-      etiqueta: 'Sin fecha',
-      clase: 'bg-slate-800/80 text-slate-400 border-slate-700',
-    };
-  }
-  const hoy = new Date();
-  hoy.setHours(0, 0, 0, 0);
-  const target = new Date(`${fechaIso}T00:00:00`);
-  const diffDias = Math.ceil((target.getTime() - hoy.getTime()) / (1000 * 60 * 60 * 24));
-
-  if (diffDias < 0) {
-    return {
-      etiqueta: `Vencido (${fechaIso})`,
-      clase: 'bg-rose-500/15 text-rose-300 border-rose-500/40',
-    };
-  }
-  if (diffDias <= 30) {
-    return {
-      etiqueta: `Vence en ${diffDias}d (${fechaIso})`,
-      clase: 'bg-amber-500/15 text-amber-300 border-amber-500/40',
-    };
-  }
-  return {
-    etiqueta: fechaIso,
-    clase: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35',
-  };
-}
-
-function escaparCsv(valor: unknown): string {
-  const txt = String(valor ?? '');
-  if (/[",\n\r]/.test(txt)) {
-    return `"${txt.replace(/"/g, '""')}"`;
-  }
-  return txt;
-}
-
-function MonitorFlotaContenido() {
-  const tema = useTemaApp();
-  const esOscuro = tema === 'dark';
-  const { perfil } = useAuth();
-
-  const [unidades, setUnidades] = useState<UnidadExt[]>([]);
-  const [choferes, setChoferes] = useState<ChoferExt[]>([]);
-  const [correosPorChoferId, setCorreosPorChoferId] = useState<Record<string, string>>({});
-  const [cargasOperativas, setCargasOperativas] = useState<CargaEstadoDoc[]>([]);
-  const [hoyIso, setHoyIso] = useState<string>('');
-  const [tab, setTab] = useState<'unidades' | 'choferes'>('unidades');
-  const [busqueda, setBusqueda] = useState<string>('');
-  const [originUrl, setOriginUrl] = useState<string>('');
-  const [unidadQr, setUnidadQr] = useState<UnidadExt | null>(null);
-  const [imagenAmpliada, setImagenAmpliada] = useState<{
-    titulo: string;
-    src: string;
-  } | null>(null);
-
-  const puedeDescargar = useMemo(() => {
-    if (!perfil) return false;
-    if (perfil.rolBase === 'sistemas' || perfil.rolBase === 'admin') return true;
-    const pExt = perfil as typeof perfil & {
-      puedeDescargar?: boolean;
-      descargas?: string[];
-    };
-    if (pExt.puedeDescargar === true) return true;
-    if (Array.isArray(pExt.descargas) && pExt.descargas.includes('monitor_flota')) {
-      return true;
+  const fechaVigencia = ch.fechaVencimientoLicencia || ch.vigenciaLicencia;
+  if (fechaVigencia) {
+    const parsed = Date.parse(fechaVigencia);
+    if (!Number.isNaN(parsed)) {
+      const hoyFin = new Date();
+      hoyFin.setHours(0, 0, 0, 0);
+      if (parsed < hoyFin.getTime()) return true;
     }
-    return false;
-  }, [perfil]);
+  }
+
+  return false;
+}
+
+function formatearHoraLocal(iso?: string | null) {
+  if (!iso) return '--:--';
+  const fecha = new Date(iso);
+  if (Number.isNaN(fecha.getTime())) return '--:--';
+  return fecha.toLocaleTimeString('es-MX', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function obtenerMinutosDiferencia(desdeIso?: string | null, hastaIso?: string | null): number | null {
+  if (!desdeIso) return null;
+  const inicio = new Date(desdeIso).getTime();
+  const fin = hastaIso ? new Date(hastaIso).getTime() : Date.now();
+  if (Number.isNaN(inicio) || Number.isNaN(fin)) return null;
+  return Math.max(0, Math.floor((fin - inicio) / 60000));
+}
+
+function formatearDuracion(minutos: number | null) {
+  if (minutos === null) return null;
+  if (minutos < 60) return `${minutos} min`;
+  const horas = Math.floor(minutos / 60);
+  const mins = minutos % 60;
+  return `${horas}h ${mins}m`;
+}
+
+function MonitorContenido() {
+  const [cargas, setCargas] = useState<CargaExtendida[]>([]);
+  const [choferes, setChoferes] = useState<ChoferMonitor[]>([]);
+  const [unidades, setUnidades] = useState<Unidad[]>([]);
+  const [busqueda, setBusqueda] = useState('');
+  const [hoy, setHoy] = useState('');
+  const [fechaConsulta, setFechaConsulta] = useState('');
+  const [descargando, setDescargando] = useState(false);
+  const [horaActual, setHoraActual] = useState('');
+  const [, setTick] = useState(0);
+
+  const hoyRef = useRef<string>('');
+  const fechaConsultaRef = useRef<string>('');
+  const audioCargandoRef = useRef<HTMLAudioElement | null>(null);
+  const audioSalidaRef = useRef<HTMLAudioElement | null>(null);
+  const audioFinalizadoRef = useRef<HTMLAudioElement | null>(null);
+  const estadosPreviosRef = useRef<Record<string, Carga['estado']>>({});
+  const cargaInicialRef = useRef<boolean>(true);
 
   useEffect(() => {
-    if (!imagenAmpliada) return;
-    const alPresionarTecla = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setImagenAmpliada(null);
-    };
-    window.addEventListener('keydown', alPresionarTecla);
-    return () => window.removeEventListener('keydown', alPresionarTecla);
-  }, [imagenAmpliada]);
+    hoyRef.current = hoy;
+  }, [hoy]);
 
   useEffect(() => {
-    setOriginUrl(window.location.origin);
-    setHoyIso(new Date().toLocaleDateString('en-CA'));
+    fechaConsultaRef.current = fechaConsulta;
+  }, [fechaConsulta]);
 
-    const qU = query(collection(db, coleccion('unidades')), where('activo', '==', true));
-    const qC = query(collection(db, coleccion('choferes')), where('activo', '==', true));
-    const qCr = collection(db, coleccion('cargas'));
-    const qUsr = collection(db, coleccionUsuarios());
+  useEffect(() => {
+    audioCargandoRef.current = new Audio('/sonido-cargando.mp3');
+    audioSalidaRef.current = new Audio('/sonido-salida.mp3');
+    audioFinalizadoRef.current = new Audio('/sonido-finalizado.mp3');
+  }, []);
 
-    const unsubU = onSnapshot(qU, (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as UnidadExt));
-      list.sort((a, b) => obtenerTituloUnidad(a).localeCompare(obtenerTituloUnidad(b)));
-      setUnidades(list);
+  const desbloquearAudios = () => {
+    [audioCargandoRef.current, audioSalidaRef.current, audioFinalizadoRef.current].forEach(
+      (audio) => {
+        if (!audio) return;
+        audio.volume = 0;
+        audio
+          .play()
+          .then(() => {
+            audio.pause();
+            audio.currentTime = 0;
+            audio.volume = 1;
+          })
+          .catch(() => {
+            audio.volume = 1;
+          });
+      }
+    );
+  };
+
+  const reproducirTono = (tipo: 'CARGANDO' | 'SALIDA' | 'FINALIZADA') => {
+    const src =
+      tipo === 'FINALIZADA'
+        ? '/sonido-finalizado.mp3'
+        : tipo === 'SALIDA'
+        ? '/sonido-salida.mp3'
+        : '/sonido-cargando.mp3';
+    const audio =
+      tipo === 'FINALIZADA'
+        ? audioFinalizadoRef.current
+        : tipo === 'SALIDA'
+        ? audioSalidaRef.current
+        : audioCargandoRef.current;
+    if (!audio) return;
+    audio.volume = 1;
+    audio.currentTime = 0;
+    audio.play().catch(() => {
+      const respaldo = new Audio(src);
+      respaldo.volume = 1;
+      respaldo.play().catch(() => {});
     });
+  };
 
-    const unsubC = onSnapshot(qC, (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as ChoferExt));
-      list.sort((a, b) => a.nombre.localeCompare(b.nombre));
-      setChoferes(list);
-    });
+  useEffect(() => {
+    const fechaInicial = obtenerFechaLocalIso();
+    setHoy(fechaInicial);
+    setFechaConsulta(fechaInicial);
+    hoyRef.current = fechaInicial;
+    fechaConsultaRef.current = fechaInicial;
 
-    const unsubCr = onSnapshot(qCr, (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as CargaEstadoDoc));
-      setCargasOperativas(list);
-    });
+    const actualizarRelojYDia = () => {
+      const ahora = new Date();
+      setHoraActual(
+        ahora.toLocaleTimeString('es-MX', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        })
+      );
 
-    const unsubUsr = onSnapshot(qUsr, (snap) => {
-      const mapa: Record<string, string> = {};
-      snap.docs.forEach((d) => {
-        const data = d.data() as { choferId?: string | null; correo?: string };
-        if (data.choferId && data.correo) {
-          mapa[data.choferId] = data.correo.trim().toLowerCase();
+      const fechaCalendario = ahora.toLocaleDateString('en-CA');
+      if (hoyRef.current && fechaCalendario !== hoyRef.current) {
+        const diaAnterior = hoyRef.current;
+        hoyRef.current = fechaCalendario;
+        setHoy(fechaCalendario);
+
+        estadosPreviosRef.current = {};
+        cargaInicialRef.current = true;
+        setCargas([]);
+
+        if (!fechaConsultaRef.current || fechaConsultaRef.current === diaAnterior) {
+          fechaConsultaRef.current = fechaCalendario;
+          setFechaConsulta(fechaCalendario);
         }
-      });
-      setCorreosPorChoferId(mapa);
-    });
+      }
 
+      setTick((t) => (t + 1) % 60);
+    };
+
+    actualizarRelojYDia();
+    const reloj = setInterval(actualizarRelojYDia, 1000);
+    return () => clearInterval(reloj);
+  }, []);
+
+  useEffect(() => {
+    const unsubChoferes = onSnapshot(collection(db, coleccion('choferes')), (snap) => {
+      const lista = snap.docs.map((d) => ({ id: d.id, ...d.data() } as ChoferMonitor));
+      setChoferes(lista);
+    });
+    const unsubUnidades = onSnapshot(collection(db, coleccion('unidades')), (snap) => {
+      const lista = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Unidad));
+      setUnidades(lista);
+    });
     return () => {
-      unsubU();
-      unsubC();
-      unsubCr();
-      unsubUsr();
+      unsubChoferes();
+      unsubUnidades();
     };
   }, []);
 
-  const cargasHoyActivas = useMemo(() => {
-    return cargasOperativas.filter((cg) => {
-      const fechaDoc = cg.fechaOperacion || cg.fechaIso;
-      if (hoyIso && fechaDoc && fechaDoc !== hoyIso) return false;
-      return esEstadoActivoOperativo(cg.estado);
-    });
-  }, [cargasOperativas, hoyIso]);
+  useEffect(() => {
+    if (!fechaConsulta) return;
 
-  const estadoOperativoPorUnidad = useMemo(() => {
-    const mapa = new Map<
-      string,
-      { enRuta: boolean; cargando: boolean; chofer?: string; destino?: string }
-    >();
+    const esDiaEnVivo = fechaConsulta === hoy;
+    cargaInicialRef.current = true;
+    estadosPreviosRef.current = {};
 
-    unidades.forEach((u) => {
-      const cargaActiva = cargasHoyActivas.find((cg) => cargaCorrespondeAUnidad(cg, u, unidades));
-      if (!cargaActiva) {
-        mapa.set(u.id, { enRuta: false, cargando: false });
-        return;
+    const q = query(
+      collection(db, coleccion('cargas')),
+      where('fechaOperacion', '==', fechaConsulta)
+    );
+
+    const unsub = onSnapshot(q, (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as CargaExtendida));
+      list.sort((a, b) => (b.horaInicio || '').localeCompare(a.horaInicio || ''));
+
+      const mapaActual = estadosPreviosRef.current || {};
+
+      if (cargaInicialRef.current || !esDiaEnVivo) {
+        const snapshotInicial: Record<string, Carga['estado']> = {};
+        list.forEach((c) => {
+          snapshotInicial[c.id] = c.estado;
+        });
+        estadosPreviosRef.current = snapshotInicial;
+        cargaInicialRef.current = false;
+      } else {
+        let huboNuevaCarga = false;
+        let huboNuevaSalida = false;
+        let huboFinalizacion = false;
+
+        list.forEach((c) => {
+          const previo = mapaActual[c.id];
+          if (!previo && c.estado === 'CARGANDO') {
+            huboNuevaCarga = true;
+          } else if ((!previo || previo !== 'EN_RUTA') && c.estado === 'EN_RUTA') {
+            huboNuevaSalida = true;
+          } else if (previo && previo !== 'FINALIZADA' && c.estado === 'FINALIZADA') {
+            huboFinalizacion = true;
+          }
+        });
+
+        const siguienteMapa: Record<string, Carga['estado']> = {};
+        list.forEach((c) => {
+          siguienteMapa[c.id] = c.estado;
+        });
+        estadosPreviosRef.current = siguienteMapa;
+
+        if (huboFinalizacion) {
+          reproducirTono('FINALIZADA');
+        } else if (huboNuevaSalida) {
+          reproducirTono('SALIDA');
+        } else if (huboNuevaCarga) {
+          reproducirTono('CARGANDO');
+        }
       }
-      const enRuta = esEstadoEnRuta(cargaActiva.estado);
-      const cargando = !enRuta && esEstadoCargando(cargaActiva.estado);
-      mapa.set(u.id, {
-        enRuta,
-        cargando,
-        chofer: cargaActiva.choferNombre || cargaActiva.chofer,
-        destino: cargaActiva.destino,
-      });
+
+      setCargas(list);
     });
 
-    return mapa;
-  }, [unidades, cargasHoyActivas]);
+    return () => unsub();
+  }, [fechaConsulta, hoy]);
 
-  const estadoOperativoPorChofer = useMemo(() => {
-    const mapa = new Map<
-      string,
-      { ocupado: boolean; tipo: 'En ruta' | 'Cargando'; detalle?: string }
-    >();
-
-    choferes.forEach((ch) => {
-      const cargasDelChofer = cargasHoyActivas.filter((cg) => coincideChoferEstricto(cg, ch));
-      if (cargasDelChofer.length === 0) return;
-
-      const cargaPrincipal =
-        cargasDelChofer.find((cg) => esEstadoEnRuta(cg.estado)) || cargasDelChofer[0];
-      const enRuta = esEstadoEnRuta(cargaPrincipal.estado);
-      const unidadObj = cargaPrincipal.unidadId
-        ? unidades.find((u) => u.id === cargaPrincipal.unidadId)
-        : undefined;
-      const unidadTxt = unidadObj
-        ? obtenerTituloUnidad(unidadObj)
-        : cargaPrincipal.unidadNombre || cargaPrincipal.unidad;
-      const destinoTxt = cargaPrincipal.destino;
-      const avisoDoble =
-        cargasDelChofer.length > 1 ? ` (${cargasDelChofer.length} rutas activas)` : '';
-
-      mapa.set(ch.id, {
-        ocupado: true,
-        tipo: enRuta ? 'En ruta' : 'Cargando',
-        detalle:
-          [unidadTxt, destinoTxt ? `Destino: ${destinoTxt}` : ''].filter(Boolean).join(' • ') +
-          avisoDoble,
-      });
-    });
-
-    return mapa;
-  }, [choferes, cargasHoyActivas, unidades]);
-
-  const unidadesFiltradas = useMemo(() => {
-    const q = normalizarTexto(busqueda);
-    if (!q) return unidades;
-    return unidades.filter((u) => {
-      const choferBase = choferes.find((c) => c.id === u.choferDefaultId)?.nombre || '';
-      const op = estadoOperativoPorUnidad.get(u.id);
-      return normalizarTexto(
-        [
-          obtenerTituloUnidad(u),
-          u.nombre,
-          u.marca,
-          u.modelo,
-          u.anio,
-          u.placas,
-          u.marcaModelo,
-          u.tipo,
-          u.serie,
-          u.aseguradora,
-          choferBase,
-          op?.chofer,
-          op?.destino,
-        ].join(' ')
-      ).includes(q);
-    });
-  }, [unidades, choferes, estadoOperativoPorUnidad, busqueda]);
-
-  const choferesFiltrados = useMemo(() => {
-    const q = normalizarTexto(busqueda);
-    if (!q) return choferes;
-    return choferes.filter((c) => {
-      const unidadObjBase = unidades.find((u) => u.id === c.unidadAsignadaId);
-      const unidadBase = unidadObjBase ? obtenerTituloUnidad(unidadObjBase) : '';
-      const op = estadoOperativoPorChofer.get(c.id);
-      const correo = c.correo || correosPorChoferId[c.id] || '';
-      return normalizarTexto(
-        [
-          c.nombre,
-          c.telefono,
-          correo,
-          c.licenciaNumero,
-          c.ineFolio,
-          unidadBase,
-          op?.detalle,
-        ].join(' ')
-      ).includes(q);
-    });
-  }, [choferes, unidades, estadoOperativoPorChofer, correosPorChoferId, busqueda]);
-
-  const unidadesEnRutaCount = useMemo(
-    () => unidades.filter((u) => estadoOperativoPorUnidad.get(u.id)?.enRuta).length,
-    [unidades, estadoOperativoPorUnidad]
-  );
-
-  const choferesOcupadosCount = useMemo(
-    () => choferes.filter((c) => estadoOperativoPorChofer.get(c.id)?.ocupado).length,
-    [choferes, estadoOperativoPorChofer]
-  );
-
-  const handleDescargarCsv = () => {
-    if (!puedeDescargar) return;
-
-    const fecha = hoyIso || new Date().toLocaleDateString('en-CA');
-    let filas: string[][] = [];
-    const nombreArchivo = `monitor-${tab}-${fecha}.csv`;
-
-    if (tab === 'unidades') {
-      filas = [
-        [
-          'Unidad',
-          'Año',
-          'Tipo / Modelo',
-          'Placas',
-          'Serie / VIN',
-          'Estado Operativo',
-          'Chofer en Ruta',
-          'Destino',
-          'Chofer Base',
-          'Aseguradora',
-          'Poliza',
-          'Vence Seguro',
-          'Folio Tarjeta',
-          'Vence Tarjeta',
-        ],
-        ...unidadesFiltradas.map((u) => {
-          const op = estadoOperativoPorUnidad.get(u.id);
-          const estadoTxt = op?.enRuta ? 'EN RUTA' : op?.cargando ? 'CARGANDO' : 'DISPONIBLE';
-          const choferBase = choferes.find((c) => c.id === u.choferDefaultId)?.nombre || '';
-          return [
-            obtenerTituloUnidad(u),
-            u.anio ? String(u.anio) : '',
-            u.tipo || u.marcaModelo || '',
-            u.placas || '',
-            u.serie || '',
-            estadoTxt,
-            op?.chofer || '',
-            op?.destino || '',
-            choferBase,
-            u.aseguradora || '',
-            u.poliza || '',
-            u.seguroVence || '',
-            u.tarjetaFolio || '',
-            u.tarjetaVence || '',
-          ];
-        }),
-      ];
-    } else {
-      filas = [
-        [
-          'Chofer',
-          'Estado Operativo',
-          'Detalle Operativo',
-          'Telefono',
-          'Correo',
-          'Unidad Base',
-          'Licencia',
-          'Tipo Licencia',
-          'Vence Licencia',
-          'Folio INE',
-        ],
-        ...choferesFiltrados.map((c) => {
-          const op = estadoOperativoPorChofer.get(c.id);
-          const unidadObjBase = unidades.find((u) => u.id === c.unidadAsignadaId);
-          const unidadBase = unidadObjBase ? obtenerTituloUnidad(unidadObjBase) : '';
-          const correo = c.correo || correosPorChoferId[c.id] || '';
-          return [
-            c.nombre,
-            op?.ocupado ? op.tipo.toUpperCase() : 'DISPONIBLE',
-            op?.detalle || '',
-            c.telefono || '',
-            correo,
-            unidadBase,
-            c.licenciaNumero || '',
-            c.licenciaTipo || '',
-            c.licenciaVence || '',
-            c.ineFolio || '',
-          ];
-        }),
-      ];
+  const resolverTituloUnidad = (carga: CargaExtendida): string => {
+    if (carga.unidadId) {
+      const u = unidades.find((item) => item.id === carga.unidadId);
+      if (u) return obtenerTituloUnidad(u);
     }
-
-    const csv = '\uFEFF' + filas.map((r) => r.map(escaparCsv).join(',')).join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = nombreArchivo;
-    link.click();
-    URL.revokeObjectURL(url);
+    return carga.unidadNombre;
   };
 
-  const claseTarjeta = esOscuro
-    ? 'bg-slate-900/90 border-slate-800 text-slate-100'
-    : 'bg-white border-slate-200 text-slate-900 shadow-sm';
+  const buscarChoferDeCarga = (carga: CargaExtendida): ChoferMonitor | undefined => {
+    if (carga.choferId) {
+      const porId = choferes.find((ch) => ch.id === carga.choferId);
+      if (porId) return porId;
+    }
+    const nombreCarga = normalizarTexto(carga.choferNombre);
+    if (!nombreCarga) return undefined;
+    return choferes.find((ch) => normalizarTexto(ch.nombre) === nombreCarga);
+  };
 
-  const claseCampo = esOscuro
-    ? 'w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white outline-none focus:border-amber-500'
-    : 'w-full rounded-xl bg-slate-50 border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none focus:border-amber-500';
+  const handleDescargar = async () => {
+    if (!fechaConsulta || descargando) return;
+    setDescargando(true);
+    await descargarCargasCSV(fechaConsulta);
+    setDescargando(false);
+  };
 
-  const tituloUnidadQr = unidadQr ? obtenerTituloUnidad(unidadQr) : '';
-  const urlQrUnidad = unidadQr ? `${originUrl}/chofer?unidad=${unidadQr.id}` : '';
-  const imgQrApi = urlQrUnidad
-    ? `https://api.qrserver.com/v1/create-qr-code/?size=280x280&margin=10&data=${encodeURIComponent(
-        urlQrUnidad
-      )}`
-    : '';
+  const esHoyConsultado = Boolean(hoy && fechaConsulta === hoy);
+
+  // --- Cálculo de KPIs operativos de la fecha consultada ---
+  const activasDia = cargas.filter((c) => c.estado !== 'CANCELADA');
+  const todasCargando = activasDia.filter((c) => c.estado === 'CARGANDO');
+  const todasDespachadas = activasDia.filter(
+    (c) => c.estado === 'EN_RUTA' || c.estado === 'FINALIZADA'
+  );
+
+  const tiemposCarga = todasDespachadas
+    .map((c) => obtenerMinutosDiferencia(c.horaInicio, c.horaSalida))
+    .filter((m): m is number => m !== null);
+  const promedioCargaMin =
+    tiemposCarga.length > 0
+      ? Math.round(tiemposCarga.reduce((acc, val) => acc + val, 0) / tiemposCarga.length)
+      : null;
+
+  const remisionesDespachadas = todasDespachadas.reduce((acc, c) => acc + c.remisiones.length, 0);
+  const remisionesEnPatio = todasCargando.reduce((acc, c) => acc + c.remisiones.length, 0);
+
+  const unidadMasDemorada: UnidadDemorada | null = todasCargando.reduce<UnidadDemorada | null>(
+    (max, c) => {
+      const finRef = esHoyConsultado ? undefined : c.horaSalida || c.horaRegreso || c.horaInicio;
+      const mins = obtenerMinutosDiferencia(c.horaInicio, finRef);
+      if (mins === null) return max;
+      if (!max || mins > max.minutos) {
+        return { nombre: resolverTituloUnidad(c), minutos: mins };
+      }
+      return max;
+    },
+    null
+  );
+
+  const salidasOrdenadas = [...todasDespachadas]
+    .filter((c) => Boolean(c.horaSalida))
+    .sort((a, b) => (b.horaSalida || '').localeCompare(a.horaSalida || ''));
+  const ultimaSalida = salidasOrdenadas[0] || null;
+  const haceUltimaSalidaMin =
+    ultimaSalida && esHoyConsultado
+      ? obtenerMinutosDiferencia(ultimaSalida.horaSalida)
+      : null;
+
+  // --- Filtrado por búsqueda ---
+  const texto = busqueda.trim().toLowerCase();
+
+  const cargasFiltradas = activasDia.filter((c) => {
+    if (!texto) return true;
+    const tituloUn = resolverTituloUnidad(c).toLowerCase();
+    const matchUnidad = tituloUn.includes(texto) || c.unidadNombre.toLowerCase().includes(texto);
+    const matchChofer = c.choferNombre.toLowerCase().includes(texto);
+    const matchDestino = c.destino.toLowerCase().includes(texto);
+    const matchCuenta = obtenerEtiquetaCuenta(c).toLowerCase().includes(texto);
+    const matchRemision = c.remisiones.some((r) => r.toLowerCase().includes(texto));
+    return matchUnidad || matchChofer || matchDestino || matchCuenta || matchRemision;
+  });
+
+  const cargando = cargasFiltradas.filter((c) => c.estado === 'CARGANDO');
+  const enRuta = cargasFiltradas.filter((c) => c.estado === 'EN_RUTA');
+  const finalizadas = cargasFiltradas
+    .filter((c) => c.estado === 'FINALIZADA')
+    .sort((a, b) => (b.horaRegreso || b.horaInicio).localeCompare(a.horaRegreso || a.horaInicio));
 
   return (
-    <div
-      className={`min-h-screen pb-14 transition-colors ${
-        esOscuro ? 'bg-slate-950 text-slate-100' : 'bg-slate-100 text-slate-900'
-      }`}
-    >
-      <header
-        className={`border-b px-4 py-3.5 sticky top-0 z-10 flex flex-wrap items-center justify-between gap-3 ${
-          esOscuro ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
-        }`}
-      >
-        <div className="flex items-center gap-2.5 min-w-0">
+    <div className="min-h-screen bg-slate-950 text-slate-100 pb-10">
+      <header className="bg-slate-900 border-b border-slate-800 px-6 py-4 flex flex-wrap items-center justify-between gap-4 sticky top-0 z-10">
+        <div className="flex items-center gap-3">
           <Link
             href="/"
             title="Volver al menú principal"
-            className={`border p-2 rounded-xl transition shrink-0 ${
-              esOscuro
-                ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                : 'bg-slate-100 hover:bg-slate-200 border-slate-300 text-slate-800'
-            }`}
+            className="bg-slate-800 hover:bg-slate-700 border border-slate-700 p-2.5 rounded-xl text-slate-200 transition"
           >
             <Home className="w-5 h-5" />
           </Link>
-          <div className="min-w-0">
+
+          <img
+            src="/logo-bravo.png"
+            alt="Logo Bravo"
+            className="w-10 h-10 rounded-xl object-contain bg-slate-950 p-1 border border-slate-700"
+          />
+
+          <div>
             <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="text-base sm:text-lg font-bold truncate">
-                Monitor de Unidades y Choferes
-              </h1>
-              <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-400 border border-sky-500/30">
-                Solo consulta
+              <Radio
+                className={`w-4 h-4 ${
+                  esHoyConsultado ? 'text-emerald-400 animate-pulse' : 'text-amber-400'
+                }`}
+              />
+              <h1 className="text-xl font-bold tracking-tight">Monitor de Cargas y Rutas</h1>
+              <span
+                className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${
+                  esHoyConsultado
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                    : 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                }`}
+              >
+                {esHoyConsultado ? 'En vivo • Hoy' : `Histórico • ${fechaConsulta}`}
               </span>
             </div>
-            <p className={`text-xs truncate ${esOscuro ? 'text-slate-400' : 'text-slate-500'}`}>
-              Seguimiento operativo en tiempo real sin edición de registros
+            <p className="text-xs text-slate-400">
+              Operación: {hoy || 'Cargando fecha...'} • Viendo: {fechaConsulta || '---'}
+              {horaActual ? ` • Hora local: ${horaActual}` : ''}
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {puedeDescargar ? (
+        <div className="flex flex-wrap items-center gap-2.5 flex-1 max-w-4xl justify-end">
+          <div className="relative flex-1 min-w-[180px] max-w-xs">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              placeholder="Buscar remisión, unidad, chofer..."
+              value={busqueda}
+              onChange={(e) => setBusqueda(e.target.value)}
+              className="w-full bg-slate-950 border border-slate-700 focus:border-emerald-500 rounded-xl pl-10 pr-4 py-2 text-sm text-white outline-none"
+            />
+          </div>
+
+          <div className="flex items-center gap-1.5 bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1.5">
+            <input
+              type="date"
+              value={fechaConsulta}
+              onChange={(e) => {
+                if (e.target.value) setFechaConsulta(e.target.value);
+              }}
+              className="bg-transparent text-xs text-slate-200 outline-none"
+            />
+            {!esHoyConsultado && hoy && (
+              <button
+                type="button"
+                onClick={() => setFechaConsulta(hoy)}
+                title="Volver al día de hoy en vivo"
+                className="flex items-center gap-1 bg-sky-600 hover:bg-sky-500 text-white px-2 py-1.5 rounded-lg text-xs font-semibold transition"
+              >
+                <CalendarSync className="w-3.5 h-3.5" />
+                Hoy
+              </button>
+            )}
             <button
               type="button"
-              onClick={handleDescargarCsv}
-              className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs px-3 py-2 rounded-xl inline-flex items-center gap-1.5 shadow transition"
+              onClick={handleDescargar}
+              disabled={!fechaConsulta || descargando}
+              className="flex items-center gap-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white px-2.5 py-1.5 rounded-lg text-xs font-semibold transition"
             >
-              <Download className="w-4 h-4" />
-              <span>Descargar {tab === 'unidades' ? 'Unidades' : 'Choferes'}</span>
+              <Download className="w-3.5 h-3.5" />
+              {descargando ? 'Bajando...' : 'CSV'}
             </button>
-          ) : (
-            <span
-              title="Tu perfil no tiene permiso para descargar registros"
-              className={`font-bold text-xs px-3 py-2 rounded-xl border inline-flex items-center gap-1.5 opacity-65 ${
-                esOscuro
-                  ? 'bg-slate-900 border-slate-800 text-slate-400'
-                  : 'bg-slate-100 border-slate-300 text-slate-500'
-              }`}
-            >
-              <Lock className="w-3.5 h-3.5" />
-              <span>Sin permiso de descarga</span>
-            </span>
-          )}
+          </div>
+
+          <Link
+            href="/catalogos"
+            className="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3.5 py-2 rounded-xl text-xs font-semibold transition"
+          >
+            <Settings className="w-4 h-4" /> Catálogos
+          </Link>
+
           <BarraSesionModulo />
-          <BotonTema />
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto p-4 space-y-5">
-        <section className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-          <div className={`border rounded-2xl p-4 flex items-center justify-between ${claseTarjeta}`}>
-            <div>
-              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                Unidades Activas
-              </p>
-              <div className="flex items-baseline gap-2.5 mt-1">
-                <span className="text-2xl font-extrabold">{unidades.length}</span>
-                <span className="text-xs font-bold text-emerald-400">
-                  ({unidadesEnRutaCount} en ruta)
-                </span>
-              </div>
+      <main className="max-w-7xl mx-auto p-6 space-y-6">
+        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="bg-slate-900/80 border border-slate-800 rounded-2xl px-4 py-3.5 flex items-center gap-3.5">
+            <div className="p-2.5 rounded-xl bg-sky-500/10 border border-sky-500/20 text-sky-400 shrink-0">
+              <Timer className="w-5 h-5" />
             </div>
-            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400">
-              <Truck className="w-5 h-5" />
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Tiempo Prom. Carga
+              </p>
+              <p className="text-lg font-bold text-white truncate">
+                {promedioCargaMin !== null ? formatearDuracion(promedioCargaMin) : 'Sin salidas'}
+              </p>
+              <p className="text-[11px] text-slate-500 truncate">
+                {tiemposCarga.length > 0
+                  ? `Basado en ${tiemposCarga.length} ${tiemposCarga.length === 1 ? 'salida' : 'salidas'}`
+                  : 'Esperando primer despacho'}
+              </p>
             </div>
           </div>
 
-          <div className={`border rounded-2xl p-4 flex items-center justify-between ${claseTarjeta}`}>
-            <div>
-              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                Choferes en Operación
-              </p>
-              <div className="flex items-baseline gap-2 mt-1">
-                <span className="text-2xl font-extrabold text-emerald-400">
-                  {choferesOcupadosCount}
-                </span>
-                <span className="text-xs text-slate-400">de {choferes.length} activos</span>
-              </div>
+          <div className="bg-slate-900/80 border border-slate-800 rounded-2xl px-4 py-3.5 flex items-center gap-3.5">
+            <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 shrink-0">
+              <FileCheck2 className="w-5 h-5" />
             </div>
-            <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/30 text-sky-400">
-              <Users className="w-5 h-5" />
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Remisiones Despachadas
+              </p>
+              <p className="text-lg font-bold text-white truncate">{remisionesDespachadas}</p>
+              <p className="text-[11px] text-slate-500 truncate">
+                {remisionesEnPatio > 0
+                  ? `+ ${remisionesEnPatio} cargándose en patio`
+                  : '0 pendientes en patio'}
+              </p>
             </div>
           </div>
 
-          <div className={`border rounded-2xl p-4 flex items-center justify-between ${claseTarjeta}`}>
-            <div>
-              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                Modo de Acceso
-              </p>
-              <p className="text-sm font-extrabold text-sky-400 mt-1">
-                Consulta en vivo • {puedeDescargar ? 'Descarga habilitada' : 'Solo lectura'}
-              </p>
-            </div>
-            <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/30 text-sky-400">
+          <div
+            className={`border rounded-2xl px-4 py-3.5 flex items-center gap-3.5 transition ${
+              unidadMasDemorada && unidadMasDemorada.minutos >= 45
+                ? 'bg-amber-950/30 border-amber-500/40'
+                : 'bg-slate-900/80 border-slate-800'
+            }`}
+          >
+            <div
+              className={`p-2.5 rounded-xl border shrink-0 ${
+                unidadMasDemorada && unidadMasDemorada.minutos >= 45
+                  ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                  : 'bg-amber-500/10 border-amber-500/20 text-amber-400'
+              }`}
+            >
               <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Mayor Espera en Patio
+              </p>
+              <p className="text-lg font-bold text-white truncate">
+                {unidadMasDemorada ? formatearDuracion(unidadMasDemorada.minutos) : 'Patio libre'}
+              </p>
+              <p className="text-[11px] text-slate-500 truncate">
+                {unidadMasDemorada ? unidadMasDemorada.nombre : 'Ninguna unidad esperando'}
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-slate-900/80 border border-slate-800 rounded-2xl px-4 py-3.5 flex items-center gap-3.5">
+            <div className="p-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 shrink-0">
+              <Activity className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Última Salida
+              </p>
+              <p className="text-lg font-bold text-white truncate">
+                {ultimaSalida
+                  ? esHoyConsultado && haceUltimaSalidaMin !== null
+                    ? haceUltimaSalidaMin === 0
+                      ? 'Justo ahora'
+                      : `Hace ${formatearDuracion(haceUltimaSalidaMin)}`
+                    : formatearHoraLocal(ultimaSalida.horaSalida)
+                  : 'Sin salidas'}
+              </p>
+              <p className="text-[11px] text-slate-500 truncate">
+                {ultimaSalida
+                  ? `${resolverTituloUnidad(ultimaSalida)} (${formatearHoraLocal(
+                      ultimaSalida.horaSalida
+                    )})`
+                  : 'Sin unidades despachadas en la fecha'}
+              </p>
             </div>
           </div>
         </section>
 
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setTab('unidades')}
-              className={`px-4 py-2 rounded-xl text-xs font-bold border inline-flex items-center gap-2 transition ${
-                tab === 'unidades'
-                  ? 'bg-amber-600 text-white border-amber-500 shadow'
-                  : claseTarjeta
-              }`}
-            >
-              <Truck className="w-4 h-4" />
-              <span>Unidades ({unidadesFiltradas.length})</span>
-            </button>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <section className="lg:col-span-4 bg-slate-900/70 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <span className="w-3 h-3 rounded-full bg-amber-400 animate-ping" />
+                <h2 className="text-lg font-bold text-amber-400">Cargando en Patio</h2>
+              </div>
+              <span className="bg-amber-500/20 text-amber-300 border border-amber-500/40 text-sm font-bold px-3 py-0.5 rounded-full">
+                {cargando.length}
+              </span>
+            </div>
 
-            <button
-              type="button"
-              onClick={() => setTab('choferes')}
-              className={`px-4 py-2 rounded-xl text-xs font-bold border inline-flex items-center gap-2 transition ${
-                tab === 'choferes'
-                  ? 'bg-amber-600 text-white border-amber-500 shadow'
-                  : claseTarjeta
-              }`}
-            >
-              <Users className="w-4 h-4" />
-              <span>Choferes ({choferesFiltrados.length})</span>
-            </button>
-          </div>
-
-          <div className="relative w-full sm:w-72">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={busqueda}
-              onChange={(e) => setBusqueda(e.target.value)}
-              placeholder={
-                tab === 'unidades'
-                  ? 'Buscar unidad, año, placa, chofer o destino...'
-                  : 'Buscar chofer, licencia o unidad...'
-              }
-              className={`${claseCampo} pl-9`}
-            />
-          </div>
-        </div>
-
-        {tab === 'unidades' && (
-          <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {unidadesFiltradas.map((u) => {
-              const tituloUnidad = obtenerTituloUnidad(u);
-              const infoOperativa = estadoOperativoPorUnidad.get(u.id);
-              const estaEnRuta = Boolean(infoOperativa?.enRuta);
-              const estaCargando = Boolean(infoOperativa?.cargando);
-              const choferBase = choferes.find((c) => c.id === u.choferDefaultId);
-              const vigSeguro = estadoVigenciaFecha(u.seguroVence);
-              const vigTarjeta = estadoVigenciaFecha(u.tarjetaVence);
-
-              const fotosGaleria = [
-                u.fotos?.frente,
-                u.fotos?.trasera,
-                u.fotos?.costadoIzq,
-                u.fotos?.costadoDer,
-              ].filter(Boolean) as string[];
-
-              return (
-                <div
-                  key={u.id}
-                  className={`border rounded-2xl p-4 flex flex-col justify-between space-y-3.5 transition ${
-                    estaEnRuta
-                      ? esOscuro
-                        ? 'bg-slate-900/95 border-emerald-500/45 shadow-[0_0_20px_rgba(16,185,129,0.08)]'
-                        : 'bg-white border-emerald-400 shadow-sm'
-                      : claseTarjeta
-                  }`}
-                >
-                  <div className="space-y-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <h2 className="text-base font-extrabold truncate">{tituloUnidad}</h2>
-                          <IndicadorEstadoUnidad enRuta={estaEnRuta} cargando={estaCargando} />
-                        </div>
-                        <p
-                          className={`text-xs mt-0.5 ${
-                            esOscuro ? 'text-slate-400' : 'text-slate-500'
-                          }`}
-                        >
-                          {u.tipo || 'Tipo sin especificar'}
-                          {u.anio ? ` • Año ${u.anio}` : ''}
-                        </p>
-                        {(estaEnRuta || estaCargando) && infoOperativa && (
-                          <p className="text-[11px] font-semibold text-emerald-400 mt-1 truncate">
-                            {infoOperativa.chofer ? `Operador: ${infoOperativa.chofer}` : ''}
-                            {infoOperativa.destino ? ` • Destino: ${infoOperativa.destino}` : ''}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-
-                    {fotosGaleria.length > 0 ? (
-                      <div className="grid grid-cols-4 gap-1.5">
-                        {fotosGaleria.slice(0, 4).map((src, idx) => (
-                          <img
-                            key={idx}
-                            src={src}
-                            alt={`${tituloUnidad} vista ${idx + 1}`}
-                            onClick={() =>
-                              setImagenAmpliada({
-                                titulo: `${tituloUnidad} — Vista ${idx + 1}`,
-                                src,
-                              })
-                            }
-                            className="w-full h-14 object-cover rounded-lg border border-slate-700/60 cursor-zoom-in hover:opacity-90 transition"
-                          />
-                        ))}
-                      </div>
-                    ) : (
-                      <div
-                        className={`rounded-xl border border-dashed px-3 py-2 text-center text-xs flex items-center justify-center gap-1.5 ${
-                          esOscuro
-                            ? 'border-slate-800 bg-slate-950/50 text-slate-400'
-                            : 'border-slate-300 bg-slate-50 text-slate-500'
-                        }`}
-                      >
-                        <Camera className="w-3.5 h-3.5 shrink-0" />
-                        <span>Sin fotos registradas</span>
-                      </div>
-                    )}
-
+            {cargando.length === 0 ? (
+              <div className="text-center py-12 text-slate-500 border border-dashed border-slate-800 rounded-xl">
+                Sin unidades cargando en esta fecha
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {cargando.map((c) => {
+                  const finRef = esHoyConsultado
+                    ? undefined
+                    : c.horaSalida || c.horaRegreso || c.horaInicio;
+                  const espera = formatearDuracion(obtenerMinutosDiferencia(c.horaInicio, finRef));
+                  const tituloUnidad = resolverTituloUnidad(c);
+                  return (
                     <div
-                      className={`rounded-xl border p-3 space-y-1.5 text-xs ${
-                        esOscuro
-                          ? 'bg-slate-950/80 border-slate-800'
-                          : 'bg-slate-50 border-slate-200'
-                      }`}
+                      key={c.id}
+                      className="bg-slate-900 border border-slate-800 border-l-4 border-l-amber-400 rounded-xl p-4 space-y-3"
                     >
-                      <div className="flex justify-between gap-2">
-                        <span className={esOscuro ? 'text-slate-400' : 'text-slate-500'}>
-                          Placas:
-                        </span>
-                        <span className="font-bold">{u.placas || 'Sin registrar'}</span>
-                      </div>
-                      <div className="flex justify-between gap-2">
-                        <span className={esOscuro ? 'text-slate-400' : 'text-slate-500'}>
-                          Serie / VIN:
-                        </span>
-                        <span className="font-bold truncate max-w-[170px]">
-                          {u.serie || 'Sin registrar'}
-                        </span>
-                      </div>
-                      <div className="flex justify-between gap-2">
-                        <span className={esOscuro ? 'text-slate-400' : 'text-slate-500'}>
-                          Chofer base:
-                        </span>
-                        <span className="font-bold">
-                          {choferBase ? choferBase.nombre : 'Sin asignar'}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="space-y-1.5 text-xs">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-sky-400 font-semibold truncate">
-                          <Shield className="w-3.5 h-3.5 shrink-0" />
-                          <span className="truncate">
-                            Seguro ({u.aseguradora || 'Sin aseguradora'}):
-                          </span>
-                        </span>
-                        <span
-                          className={`text-[11px] font-bold px-2 py-0.5 rounded-md border shrink-0 ${vigSeguro.clase}`}
-                        >
-                          {vigSeguro.etiqueta}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-slate-300 font-semibold truncate">
-                          <FileText className="w-3.5 h-3.5 shrink-0 text-amber-400" />
-                          <span className="truncate">
-                            Tarjeta ({u.tarjetaFolio || 'Sin folio'}):
-                          </span>
-                        </span>
-                        <span
-                          className={`text-[11px] font-bold px-2 py-0.5 rounded-md border shrink-0 ${vigTarjeta.clase}`}
-                        >
-                          {vigTarjeta.etiqueta}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="pt-1 flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => setUnidadQr(u)}
-                      className="py-2 px-3 rounded-xl text-xs font-bold border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 inline-flex items-center gap-1.5 transition"
-                    >
-                      <QrCode className="w-4 h-4" />
-                      <span>Ver QR</span>
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </section>
-        )}
-
-        {tab === 'choferes' && (
-          <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {choferesFiltrados.map((c) => {
-              const infoOcupado = estadoOperativoPorChofer.get(c.id);
-              const estaOcupado = Boolean(infoOcupado?.ocupado);
-              const unidadBase = unidades.find((u) => u.id === c.unidadAsignadaId);
-              const vigLicencia = estadoVigenciaFecha(c.licenciaVence);
-              const correoMostrado = c.correo || correosPorChoferId[c.id] || '';
-
-              return (
-                <div
-                  key={c.id}
-                  className={`border rounded-2xl p-4 flex flex-col justify-between space-y-3.5 transition ${
-                    estaOcupado
-                      ? esOscuro
-                        ? 'bg-slate-900/95 border-emerald-500/45 shadow-[0_0_20px_rgba(16,185,129,0.08)]'
-                        : 'bg-white border-emerald-400 shadow-sm'
-                      : claseTarjeta
-                  }`}
-                >
-                  <div className="space-y-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-3 min-w-0">
-                        {c.fotoPerfil ? (
-                          <img
-                            src={c.fotoPerfil}
-                            alt={c.nombre}
-                            onClick={() =>
-                              setImagenAmpliada({
-                                titulo: `Foto perfil — ${c.nombre}`,
-                                src: c.fotoPerfil!,
-                              })
-                            }
-                            className="w-11 h-11 rounded-full object-cover border-2 border-amber-500 shrink-0 cursor-zoom-in hover:opacity-90 transition"
-                          />
-                        ) : (
-                          <div className="w-11 h-11 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center font-bold text-sm text-amber-400 shrink-0">
-                            {c.nombre.slice(0, 2).toUpperCase()}
-                          </div>
-                        )}
-                        <div className="min-w-0">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
                           <div className="flex items-center gap-2 flex-wrap">
-                            <h2 className="text-base font-extrabold truncate">{c.nombre}</h2>
-                            <IndicadorEstadoChofer
-                              ocupado={estaOcupado}
-                              etiquetaOcupado={infoOcupado?.tipo || 'Ocupado'}
-                            />
+                            <span className="text-lg font-bold text-white">{tituloUnidad}</span>
+                            <span className="text-xs font-bold bg-slate-800 text-amber-300 px-2 py-0.5 rounded">
+                              Vuelta #{c.vuelta}
+                            </span>
                           </div>
-                          <p className="text-xs text-slate-400 truncate mt-0.5">
-                            {correoMostrado || c.telefono || 'Sin correo ni teléfono'}
-                          </p>
-                          {estaOcupado && infoOcupado?.detalle && (
-                            <p className="text-[11px] font-semibold text-emerald-400 mt-1 truncate">
-                              {infoOcupado.detalle}
-                            </p>
+                          <div className="text-sm text-slate-300 mt-0.5">
+                            Chofer: <span className="font-semibold text-white">{c.choferNombre}</span> •
+                            Destino: <span className="font-semibold text-amber-300">{c.destino}</span>
+                          </div>
+                          <div className="text-xs text-slate-400 mt-0.5">
+                            Viaje asignado por:{' '}
+                            <span className="font-semibold text-slate-200">
+                              {obtenerEtiquetaCuenta(c)}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="text-right text-xs text-slate-400 shrink-0">
+                          <div className="flex items-center justify-end gap-1">
+                            <Clock className="w-3.5 h-3.5 text-amber-400" />
+                            <span>Inicio: {formatearHoraLocal(c.horaInicio)}</span>
+                          </div>
+                          {espera && (
+                            <div className="text-[11px] text-amber-300/90 mt-0.5">
+                              En patio: {espera}
+                            </div>
                           )}
                         </div>
                       </div>
-                    </div>
 
+                      <div>
+                        <div className="text-xs text-slate-400 mb-1.5">
+                          Remisiones ({c.remisiones.length}):
+                        </div>
+                        {c.remisiones.length === 0 ? (
+                          <span className="text-xs italic text-slate-500">
+                            Aún sin remisiones capturadas
+                          </span>
+                        ) : (
+                          <div className="flex flex-wrap gap-1.5">
+                            {c.remisiones.map((r) => {
+                              const coincide = texto && r.toLowerCase().includes(texto);
+                              return (
+                                <span
+                                  key={r}
+                                  className={`text-xs font-bold px-2.5 py-1 rounded-md border ${
+                                    coincide
+                                      ? 'bg-amber-400 text-slate-950 border-amber-300 ring-2 ring-amber-400/50'
+                                      : 'bg-slate-800 text-slate-100 border-slate-700'
+                                  }`}
+                                >
+                                  {r}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          <section className="lg:col-span-5 bg-slate-900/70 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <CheckCircle className="w-5 h-5 text-emerald-400" />
+                <h2 className="text-lg font-bold text-emerald-400">
+                  {esHoyConsultado ? 'En Ruta Hoy' : `En Ruta (${fechaConsulta})`}
+                </h2>
+              </div>
+              <span className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-sm font-bold px-3 py-0.5 rounded-full">
+                {enRuta.length}
+              </span>
+            </div>
+
+            {enRuta.length === 0 ? (
+              <div className="text-center py-12 text-slate-500 border border-dashed border-slate-800 rounded-xl">
+                Sin unidades en ruta en esta fecha
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {enRuta.map((c) => {
+                  const duracionCarga = formatearDuracion(
+                    obtenerMinutosDiferencia(c.horaInicio, c.horaSalida)
+                  );
+                  const choferDoc = buscarChoferDeCarga(c);
+                  const sinLicencia = choferSinLicenciaRegistrada(choferDoc);
+                  const tituloUnidad = resolverTituloUnidad(c);
+
+                  return (
                     <div
-                      className={`rounded-xl border p-3 space-y-1.5 text-xs ${
-                        esOscuro
-                          ? 'bg-slate-950/80 border-slate-800'
-                          : 'bg-slate-50 border-slate-200'
+                      key={c.id}
+                      className={`relative overflow-hidden bg-slate-900 border rounded-xl p-4 space-y-3 ${
+                        sinLicencia
+                          ? 'border-red-500/40 border-l-4 border-l-red-500'
+                          : 'border-slate-800 border-l-4 border-l-emerald-500'
                       }`}
                     >
-                      <div className="flex justify-between gap-2">
-                        <span className="text-slate-400">Unidad base:</span>
-                        <span className="font-bold">
-                          {unidadBase ? obtenerTituloUnidad(unidadBase) : 'Sin asignar'}
+                      {sinLicencia && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-y-0 left-0 w-1 bg-red-500 animate-pulse"
+                        />
+                      )}
+
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <Truck
+                              className={`w-4 h-4 ${
+                                sinLicencia ? 'text-red-400' : 'text-emerald-400'
+                              }`}
+                            />
+                            <span className="text-lg font-bold text-white">{tituloUnidad}</span>
+                            <span className="text-xs font-bold bg-emerald-950 text-emerald-300 border border-emerald-800 px-2 py-0.5 rounded">
+                              Vuelta #{c.vuelta}
+                            </span>
+                          </div>
+                          <div className="text-sm text-slate-300 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                            <span>
+                              Chofer:{' '}
+                              <span className="font-semibold text-white">{c.choferNombre}</span>
+                            </span>
+                            {sinLicencia && (
+                              <span className="text-[10px] font-bold uppercase tracking-tight px-1.5 py-0.2 rounded bg-red-500/15 text-red-400 border border-red-500/40 animate-pulse">
+                                sin licencia
+                              </span>
+                            )}
+                            <span>
+                              • Destino:{' '}
+                              <span className="font-semibold text-emerald-300">{c.destino}</span>
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-400 mt-0.5">
+                            Viaje asignado por:{' '}
+                            <span className="font-semibold text-slate-200">
+                              {obtenerEtiquetaCuenta(c)}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="text-right text-xs shrink-0 space-y-0.5">
+                          <div className="text-slate-400">
+                            Cargó: {formatearHoraLocal(c.horaInicio)}
+                          </div>
+                          <div className="text-emerald-400 font-bold">
+                            Salió: {formatearHoraLocal(c.horaSalida)}
+                          </div>
+                          {duracionCarga && (
+                            <div className="text-[11px] text-slate-400">Carga: {duracionCarga}</div>
+                          )}
+                        </div>
+                      </div>
+
+                      {c.remisiones.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {c.remisiones.map((r) => {
+                            const coincide = texto && r.toLowerCase().includes(texto);
+                            return (
+                              <span
+                                key={r}
+                                className={`text-xs font-bold px-2.5 py-1 rounded-md border ${
+                                  coincide
+                                    ? 'bg-emerald-400 text-slate-950 border-emerald-300 ring-2 ring-emerald-400/50'
+                                    : 'bg-slate-800 text-slate-200 border-slate-700'
+                                }`}
+                              >
+                                {r}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          <aside className="lg:col-span-3">
+            <PanelAvisos variante="monitor" />
+          </aside>
+        </div>
+
+        <section className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5 space-y-4">
+          <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+            <div className="flex items-center gap-2.5">
+              <Flag className="w-5 h-5 text-sky-400" />
+              <div>
+                <h2 className="text-base font-bold text-sky-300">
+                  {esHoyConsultado
+                    ? 'Rutas Finalizadas Hoy'
+                    : `Rutas Finalizadas (${fechaConsulta})`}
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Unidades que ya concluyeron su recorrido y regresaron a patio
+                </p>
+              </div>
+            </div>
+            <span className="bg-sky-500/20 text-sky-300 border border-sky-500/40 text-sm font-bold px-3 py-0.5 rounded-full">
+              {finalizadas.length}
+            </span>
+          </div>
+
+          {finalizadas.length === 0 ? (
+            <div className="text-center py-8 text-sm text-slate-500 border border-dashed border-slate-800 rounded-xl">
+              Sin rutas finalizadas en la fecha seleccionada
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              {finalizadas.map((c) => {
+                const duracionRuta = formatearDuracion(
+                  obtenerMinutosDiferencia(c.horaSalida, c.horaRegreso)
+                );
+                const tituloUnidad = resolverTituloUnidad(c);
+                return (
+                  <div
+                    key={c.id}
+                    className="bg-slate-900 border border-slate-800 border-l-4 border-l-sky-500 rounded-xl p-4 flex flex-col justify-between gap-3"
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-bold text-base text-white truncate">
+                            {tituloUnidad}
+                          </span>
+                          <span className="text-[11px] font-bold bg-sky-950 text-sky-300 border border-sky-800 px-2 py-0.5 rounded shrink-0">
+                            Vuelta #{c.vuelta}
+                          </span>
+                        </div>
+                        <span className="text-xs font-semibold text-sky-400 shrink-0">
+                          Regresó: {formatearHoraLocal(c.horaRegreso)}
                         </span>
                       </div>
-                      <div className="flex justify-between gap-2">
-                        <span className="text-slate-400">Licencia:</span>
-                        <span className="font-bold">
-                          {c.licenciaNumero || 'Sin registrar'}{' '}
-                          {c.licenciaTipo ? `(${c.licenciaTipo})` : ''}
-                        </span>
-                      </div>
-                      <div className="flex justify-between gap-2">
-                        <span className="text-slate-400">INE:</span>
-                        <span className="font-bold">{c.ineFolio || 'Sin registrar'}</span>
+
+                      <div className="text-xs text-slate-300 space-y-0.5">
+                        <div>
+                          Chofer: <span className="font-semibold text-white">{c.choferNombre}</span>
+                        </div>
+                        <div>
+                          Ruta: <span className="font-semibold text-sky-300">{c.destino}</span>
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          Viaje asignado por:{' '}
+                          <span className="font-semibold text-slate-200">
+                            {obtenerEtiquetaCuenta(c)}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          Cargó {formatearHoraLocal(c.horaInicio)} • Salió{' '}
+                          {formatearHoraLocal(c.horaSalida)}
+                          {duracionRuta ? ` • Recorrido: ${duracionRuta}` : ''}
+                        </div>
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="text-slate-400 font-semibold">Vigencia licencia:</span>
-                      <span
-                        className={`text-[11px] font-bold px-2 py-0.5 rounded-md border ${vigLicencia.clase}`}
-                      >
-                        {vigLicencia.etiqueta}
-                      </span>
+                    <div>
+                      <div className="text-[11px] text-slate-400 mb-1">
+                        Folios ({c.remisiones.length}):
+                      </div>
+                      {c.remisiones.length === 0 ? (
+                        <span className="text-[11px] italic text-slate-500">Sin folios</span>
+                      ) : (
+                        <div className="flex flex-wrap gap-1">
+                          {c.remisiones.map((r) => {
+                            const coincide = texto && r.toLowerCase().includes(texto);
+                            return (
+                              <span
+                                key={r}
+                                className={`text-[11px] font-bold px-2 py-0.5 rounded border ${
+                                  coincide
+                                    ? 'bg-sky-400 text-slate-950 border-sky-300'
+                                    : 'bg-slate-800 text-slate-200 border-slate-700'
+                                }`}
+                              >
+                                {r}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   </div>
-                </div>
-              );
-            })}
-          </section>
-        )}
+                );
+              })}
+            </div>
+          )}
+        </section>
       </main>
 
-      {unidadQr && (
-        <div
-          onClick={() => setUnidadQr(null)}
-          className="fixed inset-0 z-40 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-slate-900 border border-slate-700 rounded-2xl max-w-sm w-full overflow-hidden shadow-2xl text-slate-100"
-          >
-            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
-              <div>
-                <h3 className="font-bold text-base">QR de Unidad</h3>
-                <p className="text-xs text-amber-400 font-semibold">{tituloUnidadQr}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setUnidadQr(null)}
-                className="text-slate-400 hover:text-white p-1 rounded-lg"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-5 flex flex-col items-center text-center space-y-4">
-              <div className="bg-white p-3 rounded-2xl shadow">
-                <img
-                  src={imgQrApi}
-                  alt={`QR ${tituloUnidadQr}`}
-                  className="w-56 h-56 object-contain"
-                />
-              </div>
-              <p className="text-xs text-slate-400">
-                Enlace de acceso: <span className="text-slate-200 break-all">{urlQrUnidad}</span>
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {imagenAmpliada && (
-        <div
-          onClick={() => setImagenAmpliada(null)}
-          className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full overflow-hidden shadow-2xl text-white"
-          >
-            <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
-              <span className="text-sm font-bold">{imagenAmpliada.titulo}</span>
-              <button
-                type="button"
-                onClick={() => setImagenAmpliada(null)}
-                className="text-slate-400 hover:text-white p-1 rounded-lg text-xs font-bold inline-flex items-center gap-1"
-              >
-                <span>Cerrar</span>
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-4 flex items-center justify-center bg-black/50 max-h-[75vh] overflow-auto">
-              <img
-                src={imagenAmpliada.src}
-                alt={imagenAmpliada.titulo}
-                className="max-w-full max-h-[70vh] object-contain rounded-lg"
-              />
-            </div>
-          </div>
-        </div>
-      )}
+      <DesbloqueoAudioModal
+        titulo="Monitor de Operaciones"
+        subtitulo="Conecta la sesión en tiempo real para recibir alertas visuales y sonoras de patio."
+        textoBoton="Conectar Tablero en Vivo"
+        onDesbloquear={desbloquearAudios}
+      />
     </div>
   );
 }
 
-export default function MonitorFlotaPage() {
+export default function MonitorPage() {
   return (
-    <ProteccionModulo moduloRequerido="monitor_flota">
-      <MonitorFlotaContenido />
+    <ProteccionModulo moduloRequerido="monitor">
+      <MonitorContenido />
     </ProteccionModulo>
   );
 }
