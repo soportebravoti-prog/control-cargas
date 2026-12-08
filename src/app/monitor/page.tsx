@@ -57,6 +57,7 @@ type CargaExtendida = Carga & {
   unidadAnio?: string | number | null;
   choferId?: string;
   asignadoPor?: string;
+  asignadoPorNombre?: string | null;
   asignadoPorEmail?: string | null;
 };
 
@@ -73,9 +74,14 @@ function normalizarTexto(txt?: string | null): string {
 }
 
 function obtenerEtiquetaCuenta(carga: CargaExtendida): string {
-  const directo = (carga.asignadoPor || '').trim();
-  if (directo && directo !== 'Cuenta activa' && directo !== 'Cuenta no registrada') {
-    return directo;
+  const nombreDirecto = (carga.asignadoPorNombre || carga.asignadoPor || '').trim();
+  if (
+    nombreDirecto &&
+    nombreDirecto !== 'Cuenta activa' &&
+    nombreDirecto !== 'Cuenta no registrada' &&
+    nombreDirecto !== 'Registro anterior'
+  ) {
+    return nombreDirecto;
   }
   const email = (carga.asignadoPorEmail || '').trim();
   if (email) return email;
@@ -357,7 +363,6 @@ function MonitorContenido() {
 
   const esHoyConsultado = Boolean(hoy && fechaConsulta === hoy);
 
-  // --- Cálculo de KPIs operativos de la fecha consultada ---
   const activasDia = cargas.filter((c) => c.estado !== 'CANCELADA');
   const todasCargando = activasDia.filter((c) => c.estado === 'CARGANDO');
   const todasDespachadas = activasDia.filter(
@@ -397,7 +402,6 @@ function MonitorContenido() {
       ? obtenerMinutosDiferencia(ultimaSalida.horaSalida)
       : null;
 
-  // --- Filtrado por búsqueda ---
   const texto = busqueda.trim().toLowerCase();
 
   const cargasFiltradas = activasDia.filter((c) => {

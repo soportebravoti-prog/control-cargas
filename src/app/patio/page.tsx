@@ -62,6 +62,7 @@ type CargaExtendida = Carga & {
   unidadModelo?: string;
   unidadAnio?: string | number | null;
   asignadoPor?: string;
+  asignadoPorNombre?: string | null;
   asignadoPorEmail?: string | null;
   asignadoPorUid?: string | null;
 };
@@ -91,9 +92,14 @@ function normalizar(txt?: string | number | null): string {
 }
 
 function obtenerEtiquetaCuenta(carga: CargaExtendida): string {
-  const directo = (carga.asignadoPor || '').trim();
-  if (directo && directo !== 'Cuenta activa' && directo !== 'Cuenta no registrada') {
-    return directo;
+  const nombreDirecto = (carga.asignadoPorNombre || carga.asignadoPor || '').trim();
+  if (
+    nombreDirecto &&
+    nombreDirecto !== 'Cuenta activa' &&
+    nombreDirecto !== 'Cuenta no registrada' &&
+    nombreDirecto !== 'Registro anterior'
+  ) {
+    return nombreDirecto;
   }
   const email = (carga.asignadoPorEmail || '').trim();
   if (email) return email;
@@ -516,8 +522,9 @@ function PatioContenido() {
       ? Array.from(new Set([...remisiones, remisionInput.trim().toUpperCase()]))
       : remisiones;
 
-    const cuentaAsignadora =
+    const nombreCuenta =
       (perfil?.nombre || '').trim() ||
+      (user?.displayName || '').trim() ||
       (perfil?.correo || '').trim() ||
       (user?.email || '').trim() ||
       'Usuario de Patio';
@@ -541,9 +548,10 @@ function PatioContenido() {
       horaSalida: null,
       horaRegreso: null,
       fechaOperacion: hoy,
-      asignadoPor: cuentaAsignadora,
+      asignadoPor: nombreCuenta,
+      asignadoPorNombre: nombreCuenta,
       asignadoPorEmail: correoAsignador,
-      asignadoPorUid: user?.uid || null,
+      asignadoPorUid: user?.uid || perfil?.uid || null,
     });
 
     dispararNotificacionNiveles(tituloUnidad, chofer.nombre);

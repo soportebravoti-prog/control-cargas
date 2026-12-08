@@ -18,8 +18,6 @@ import {
   collection,
   doc,
   onSnapshot,
-  query,
-  where,
 } from 'firebase/firestore';
 import {
   auth,
@@ -79,6 +77,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
 
         setCargando(true);
+        const correoMinusculas = (firebaseUser.email || '').trim().toLowerCase();
         const refPorUid = doc(db, coleccionUsuarios(), firebaseUser.uid);
 
         unsubPerfil = onSnapshot(
@@ -86,41 +85,94 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           (snapUid) => {
             if (snapUid.exists()) {
               const data = snapUid.data() as PerfilUsuario;
-              setPerfil({ ...data, uid: snapUid.id });
+              setPerfil({
+                ...data,
+                uid: data.uid || snapUid.id,
+                nombre:
+                  (data.nombre || '').trim() ||
+                  (firebaseUser.displayName || '').trim() ||
+                  firebaseUser.email ||
+                  'Usuario',
+                correo: ((data.correo || firebaseUser.email || '') as string)
+                  .trim()
+                  .toLowerCase(),
+              });
               setCargando(false);
               return;
             }
 
-            if (firebaseUser.email) {
-              const qCorreo = query(
-                collection(db, coleccionUsuarios()),
-                where('correo', '==', firebaseUser.email.toLowerCase())
-              );
+            const qTodosUsuarios = collection(db, coleccionUsuarios());
+            if (unsubPerfil) unsubPerfil();
+            unsubPerfil = onSnapshot(
+              qTodosUsuarios,
+              (snapTodos) => {
+                const docEncontrado = snapTodos.docs.find((d) => {
+                  const data = d.data() as Partial<PerfilUsuario>;
+                  const correoDoc = String(data.correo || '').trim().toLowerCase();
+                  return (
+                    d.id === firebaseUser.uid ||
+                    data.uid === firebaseUser.uid ||
+                    (Boolean(correoMinusculas) && correoDoc === correoMinusculas)
+                  );
+                });
 
-              if (unsubPerfil) unsubPerfil();
-              unsubPerfil = onSnapshot(
-                qCorreo,
-                (snapCorreo) => {
-                  if (!snapCorreo.empty) {
-                    const docEncontrado = snapCorreo.docs[0];
-                    const data = docEncontrado.data() as PerfilUsuario;
-                    setPerfil({ ...data, uid: docEncontrado.id });
-                  } else {
-                    setPerfil(null);
-                  }
-                  setCargando(false);
-                },
-                () => {
-                  setCargando(false);
+                if (docEncontrado) {
+                  const data = docEncontrado.data() as PerfilUsuario;
+                  setPerfil({
+                    ...data,
+                    uid: data.uid || docEncontrado.id,
+                    nombre:
+                      (data.nombre || '').trim() ||
+                      (firebaseUser.displayName || '').trim() ||
+                      firebaseUser.email ||
+                      'Usuario',
+                    correo: ((data.correo || firebaseUser.email || '') as string)
+                      .trim()
+                      .toLowerCase(),
+                  });
+                } else {
+                  setPerfil({
+                    uid: firebaseUser.uid,
+                    nombre:
+                      (firebaseUser.displayName || '').trim() ||
+                      firebaseUser.email ||
+                      'Usuario',
+                    correo: correoMinusculas,
+                    rolBase: 'patio',
+                    modulos: [],
+                    activo: true,
+                  });
                 }
-              );
-              return;
-            }
-
-            setPerfil(null);
-            setCargando(false);
+                setCargando(false);
+              },
+              () => {
+                setPerfil({
+                  uid: firebaseUser.uid,
+                  nombre:
+                    (firebaseUser.displayName || '').trim() ||
+                    firebaseUser.email ||
+                    'Usuario',
+                  correo: correoMinusculas,
+                  rolBase: 'patio',
+                  modulos: [],
+                  activo: true,
+                });
+                setCargando(false);
+              }
+            );
           },
           () => {
+            setPerfil({
+              uid: firebaseUser.uid,
+              nombre:
+                (firebaseUser.displayName || '').trim() ||
+                firebaseUser.email ||
+                'Usuario',
+              correo: correoMinusculas,
+              rolBase: 'patio',
+              modulos: [],
+              activo: true,
+            });
             setCargando(false);
           }
         );
