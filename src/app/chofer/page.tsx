@@ -21,20 +21,24 @@ import {
   Camera,
   CheckCircle2,
   ClipboardCheck,
+  Crown,
   Download,
   FileText,
   Flag,
+  Frown,
   Fuel,
   Home,
   Loader2,
   Lock,
   MapPin,
+  Meh,
   Play,
   QrCode,
   RefreshCw,
   Route,
   Share2,
   ShieldCheck,
+  Smile,
   Sparkles,
   SquareCheck,
   Trash2,
@@ -151,6 +155,16 @@ interface ResumenCierreJornada {
   revisionResumen: string;
 }
 
+interface CumplimientoSemanalChofer {
+  id: string;
+  nombre: string;
+  fotoPerfil?: string;
+  puntosSemana: number;
+  metaSemana: number;
+  porcentaje: number;
+  diasActivos: number;
+}
+
 type NivelTanque = 'VACIO' | '1/4' | '1/2' | '3/4' | 'LLENO';
 type TipoCapturaLavado = 'interior' | 'exterior' | 'caja';
 
@@ -168,6 +182,29 @@ function sumarDiasIso(fechaIso: string, dias: number): string {
   const dt = new Date(y, m - 1, d);
   dt.setDate(dt.getDate() + dias);
   return dt.toLocaleDateString('en-CA');
+}
+
+function obtenerRangoSemanaActual(fechaIso: string): {
+  inicioSemana: string;
+  finSemana: string;
+} {
+  const [y, m, d] = fechaIso.split('-').map(Number);
+  if (!y || !m || !d) {
+    return { inicioSemana: fechaIso, finSemana: fechaIso };
+  }
+  const dt = new Date(y, m - 1, d);
+  const diaSemana = dt.getDay(); // 0 = domingo, 1 = lunes ... 6 = sábado
+  const offsetLunes = diaSemana === 0 ? -6 : 1 - diaSemana;
+  const lunes = new Date(y, m - 1, d + offsetLunes);
+  const domingo = new Date(
+    lunes.getFullYear(),
+    lunes.getMonth(),
+    lunes.getDate() + 6
+  );
+  return {
+    inicioSemana: lunes.toLocaleDateString('en-CA'),
+    finSemana: domingo.toLocaleDateString('en-CA'),
+  };
 }
 
 function diferenciaDiasIso(desdeIso: string, hastaIso: string): number {
@@ -300,7 +337,6 @@ function perteneceUnidad(
   );
 }
 
-// Coincidencia estricta para evitar cruces entre unidades homónimas (ej. dos Saveiro)
 function cargaPerteneceAUnidadExacta(
   cg: CargaDoc,
   unidad: UnidadExtendida,
@@ -429,6 +465,16 @@ function crearPdfCierre(info: ResumenCierreJornada): Blob {
   return new Blob([new TextEncoder().encode(pdf)], { type: 'application/pdf' });
 }
 
+function obtenerIniciales(nombre?: string): string {
+  const partes = String(nombre || 'CH')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (partes.length === 0) return 'CH';
+  if (partes.length === 1) return partes[0].slice(0, 2).toUpperCase();
+  return `${partes[0][0] || ''}${partes[1][0] || ''}`.toUpperCase();
+}
+
 function ContenidoChofer() {
   const tema = useTemaApp();
   const esOscuro = tema === 'dark';
@@ -440,6 +486,7 @@ function ContenidoChofer() {
   const [perfilesUsuario, setPerfilesUsuario] = useState<PerfilUsuario[]>([]);
   const [usuarioAuth, setUsuarioAuth] = useState<{ uid: string; email: string } | null>(null);
 
+  const [reportesSemanaDocs, setReportesSemanaDocs] = useState<Array<Record<string, unknown>>>([]);
   const [revisionesHoy, setRevisionesHoy] = useState<
     Array<{
       unidadId?: string;
@@ -598,6 +645,8 @@ function ContenidoChofer() {
     );
 
     const hoy = hoyLocalIso();
+    const { inicioSemana, finSemana } = obtenerRangoSemanaActual(hoy);
+
     const unsubC = onSnapshot(
       query(collection(db, coleccion('choferes')), where('activo', '==', true)),
       (snap) => {
@@ -643,12 +692,19 @@ function ContenidoChofer() {
       )
     );
 
-    const unsubRep = onSnapshot(
-      query(collection(db, coleccion('reportes_flota')), where('fechaIso', '==', hoy)),
+    const unsubSemana = onSnapshot(
+      query(
+        collection(db, coleccion('reportes_flota')),
+        where('fechaIso', '>=', inicioSemana),
+        where('fechaIso', '<=', finSemana)
+      ),
       (snap) => {
         const docs = snap.docs.map((d) => d.data() as Record<string, unknown>);
+        setReportesSemanaDocs(docs);
+
+        const docsHoy = docs.filter((r) => String(r.fechaIso || '') === hoy);
         setRevisionesHoy(
-          docs
+          docsHoy
             .filter((r) => (r.tipo || r.tipoReporte) === 'REVISION_SALIDA')
             .map((r) => ({
               unidadId: r.unidadId as string | undefined,
@@ -664,7 +720,7 @@ function ContenidoChofer() {
             }))
         );
         setGasolinaHoyDocs(
-          docs
+          docsHoy
             .filter((r) =>
               ['CARGA_GASOLINA', 'GASOLINA'].includes(
                 String(r.tipo || r.tipoReporte || '').toUpperCase()
@@ -678,7 +734,7 @@ function ContenidoChofer() {
             }))
         );
         setCierresHoyDocs(
-          docs.filter(
+          docsHoy.filter(
             (r) =>
               String(r.tipo || r.tipoReporte || '').toUpperCase() === 'CIERRE_DIA'
           )
@@ -721,7 +777,7 @@ function ContenidoChofer() {
       unsubU();
       unsubCr();
       unsubUsr();
-      unsubRep();
+      unsubSemana();
       unsubLim();
       unsubCierres();
     };
@@ -781,6 +837,117 @@ function ContenidoChofer() {
     (esMoctezuma ? 'Moctezuma' : 'Chofer');
   const idOperador =
     choferActual?.id || perfilActual?.choferId || usuarioAuth?.uid || '';
+
+  // Cumplimiento semanal (lunes a domingo) por chofer
+  const rangoSemana = useMemo(() => obtenerRangoSemanaActual(hoyLocalIso()), []);
+
+  const rankingSemanalChoferes = useMemo<CumplimientoSemanalChofer[]>(() => {
+    const coincideConChofer = (
+      docChoferId: unknown,
+      docChoferNombre: unknown,
+      ch: Chofer
+    ) => {
+      const idStr = String(docChoferId || '').trim();
+      const nomStr = String(docChoferNombre || '').trim();
+      if (idStr && idStr === ch.id) return true;
+      return mismoNombre(nomStr, ch.nombre);
+    };
+
+    const lista = choferes.map((ch) => {
+      const repsSemana = reportesSemanaDocs.filter((r) => {
+        const tipo = String(r.tipo || r.tipoReporte || '').toUpperCase();
+        const esReporteValido = [
+          'REVISION_SALIDA',
+          'CARGA_GASOLINA',
+          'GASOLINA',
+          'EVIDENCIA_LIMPIEZA',
+          'CIERRE_DIA',
+        ].includes(tipo);
+        if (!esReporteValido) return false;
+        return coincideConChofer(r.choferId, r.choferNombre, ch);
+      });
+
+      const cargasSemana = cargas.filter((cg) => {
+        const f = String(cg.fechaOperacion || cg.fechaIso || '');
+        if (!f || f < rangoSemana.inicioSemana || f > rangoSemana.finSemana) return false;
+        if (normalizar(cg.estado) === 'cancelada') return false;
+        return coincideConChofer(cg.choferId, choferCarga(cg), ch);
+      });
+
+      const puntosSemana = repsSemana.length + cargasSemana.length;
+      const diasSet = new Set<string>([
+        ...repsSemana.map((r) => String(r.fechaIso || r.fechaOperacion || '')).filter(Boolean),
+        ...cargasSemana.map((cg) => String(cg.fechaOperacion || cg.fechaIso || '')).filter(Boolean),
+      ]);
+      const diasActivos = diasSet.size;
+      const metaSemana = Math.max(2, diasActivos * 2, cargasSemana.length * 2);
+      const porcentaje =
+        puntosSemana === 0
+          ? 0
+          : Math.min(100, Math.round((puntosSemana / metaSemana) * 100));
+
+      return {
+        id: ch.id,
+        nombre: ch.nombre,
+        fotoPerfil: ch.fotoPerfil,
+        puntosSemana,
+        metaSemana,
+        porcentaje,
+        diasActivos,
+      };
+    });
+
+    return lista.sort((a, b) => {
+      if (b.puntosSemana !== a.puntosSemana) return b.puntosSemana - a.puntosSemana;
+      if (b.porcentaje !== a.porcentaje) return b.porcentaje - a.porcentaje;
+      return a.nombre.localeCompare(b.nombre);
+    });
+  }, [choferes, reportesSemanaDocs, cargas, rangoSemana]);
+
+  const topDosChoferes = useMemo(
+    () => rankingSemanalChoferes.slice(0, 2),
+    [rankingSemanalChoferes]
+  );
+
+  const estadoActualChoferSemana = useMemo<CumplimientoSemanalChofer | null>(() => {
+    if (choferActual) {
+      return (
+        rankingSemanalChoferes.find((item) => item.id === choferActual.id) || null
+      );
+    }
+    if (choferVinculado) {
+      return (
+        rankingSemanalChoferes.find((item) => item.id === choferVinculado.id) || null
+      );
+    }
+    return null;
+  }, [choferActual, choferVinculado, rankingSemanalChoferes]);
+
+  const nivelCaraChofer = useMemo(() => {
+    if (!estadoActualChoferSemana) return null;
+    if (estadoActualChoferSemana.porcentaje >= 75) {
+      return {
+        tipo: 'BIEN' as const,
+        etiqueta: 'Todo bien esta semana',
+        detalle: `Llevas ${estadoActualChoferSemana.puntosSemana} reportes/acciones (${estadoActualChoferSemana.porcentaje}%). ¡Sigue así!`,
+      };
+    }
+    if (estadoActualChoferSemana.porcentaje >= 35) {
+      return {
+        tipo: 'REGULAR' as const,
+        etiqueta: 'Vas más o menos esta semana',
+        detalle: `Llevas ${estadoActualChoferSemana.puntosSemana} reportes/acciones (${estadoActualChoferSemana.porcentaje}%). Reporta niveles, limpieza y cierre.`,
+      };
+    }
+    return {
+      tipo: 'BAJO' as const,
+      etiqueta: 'Faltan reportes esta semana',
+      detalle:
+        estadoActualChoferSemana.puntosSemana === 0
+          ? 'No has reportado salida, niveles, limpieza ni cierre esta semana.'
+          : `Solo llevas ${estadoActualChoferSemana.puntosSemana} reporte(s) (${estadoActualChoferSemana.porcentaje}%).`,
+    };
+  }, [estadoActualChoferSemana]);
 
   const jornadaCerradaHoy = useMemo(() => {
     if (!nombreOperador && !idOperador) return false;
@@ -1266,7 +1433,6 @@ function ContenidoChofer() {
     }
   }, [unidadActual, revisionUnidadActual, kmEsperadoSalida]);
 
-  // Escáner QR en vivo
   useEffect(() => {
     if (!escanerAbierto) return;
     let cancelado = false;
@@ -1352,7 +1518,6 @@ function ContenidoChofer() {
     }
   };
 
-  // Aislamiento estricto para evitar cruces entre Saveiros o unidades homónimas
   const cargasActivasVisibles = useMemo(() => {
     const abiertas = cargas.filter(
       (cg) =>
@@ -1611,7 +1776,6 @@ function ContenidoChofer() {
     }
   };
 
-  // Finaliza la ruta específica seleccionada sin afectar otras unidades homónimas (ej. Saveiros)
   const finalizarRuta = async (cg: CargaDoc) => {
     if (ocupado) return;
     try {
@@ -1800,7 +1964,6 @@ function ContenidoChofer() {
     }
   };
 
-  // Cierre de día: NO exige ni bloquea por foto diaria de caja
   const guardarCierreDia = async (e: React.FormEvent) => {
     e.preventDefault();
     if (ocupado) return;
@@ -2397,6 +2560,19 @@ function ContenidoChofer() {
   const cierreBloqueadoUnidad =
     pestana === 'cierre' && Boolean(unidadInicioJornada);
 
+  const estilosCara =
+    nivelCaraChofer?.tipo === 'BIEN'
+      ? esOscuro
+        ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-200'
+        : 'bg-emerald-50 border-emerald-300 text-emerald-900'
+      : nivelCaraChofer?.tipo === 'REGULAR'
+      ? esOscuro
+        ? 'bg-amber-950/40 border-amber-500/40 text-amber-200'
+        : 'bg-amber-50 border-amber-300 text-amber-900'
+      : esOscuro
+      ? 'bg-rose-950/40 border-rose-500/40 text-rose-200'
+      : 'bg-rose-50 border-rose-300 text-rose-900';
+
   return (
     <div
       className={`min-h-screen pb-14 transition-colors ${
@@ -2452,6 +2628,121 @@ function ContenidoChofer() {
             </span>
           </div>
         )}
+
+        {/* Insignia semanal (cara) + Top 2 con corona arriba */}
+        <section className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+          {nivelCaraChofer && estadoActualChoferSemana && (
+            <div
+              className={`sm:col-span-6 border rounded-2xl p-4 flex items-center gap-3.5 ${estilosCara}`}
+            >
+              <div
+                className={`p-3 rounded-2xl shrink-0 ${
+                  esOscuro ? 'bg-slate-950/70' : 'bg-white shadow-xs'
+                }`}
+              >
+                {nivelCaraChofer.tipo === 'BIEN' && (
+                  <Smile className="w-9 h-9 text-emerald-500" />
+                )}
+                {nivelCaraChofer.tipo === 'REGULAR' && (
+                  <Meh className="w-9 h-9 text-amber-500" />
+                )}
+                {nivelCaraChofer.tipo === 'BAJO' && (
+                  <Frown className="w-9 h-9 text-rose-500" />
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider opacity-80">
+                    Tu semana ({formatearFechaCortaEs(rangoSemana.inicioSemana)} -{' '}
+                    {formatearFechaCortaEs(rangoSemana.finSemana)})
+                  </span>
+                  <span className="text-xs font-extrabold px-2 py-0.5 rounded-full bg-black/15">
+                    {estadoActualChoferSemana.porcentaje}%
+                  </span>
+                </div>
+                <p className="text-sm font-extrabold truncate mt-0.5">
+                  {nivelCaraChofer.etiqueta}
+                </p>
+                <p className="text-[11px] opacity-90 mt-0.5 leading-snug">
+                  {nivelCaraChofer.detalle}
+                </p>
+              </div>
+            </div>
+          )}
+
+          <div
+            className={`${
+              nivelCaraChofer ? 'sm:col-span-6' : 'sm:col-span-12'
+            } border rounded-2xl p-4 flex flex-col justify-between gap-3 ${cardCls}`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-extrabold uppercase text-amber-500">
+                Top 2 de la semana
+              </span>
+              <span
+                className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                  esOscuro
+                    ? 'bg-slate-800 text-slate-300'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                Cumplimiento semanal
+              </span>
+            </div>
+
+            {topDosChoferes.length === 0 ? (
+              <p className="text-xs text-slate-400 text-center py-3">
+                Sin choferes registrados todavía.
+              </p>
+            ) : (
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                {topDosChoferes.map((lider, idx) => (
+                  <div
+                    key={lider.id}
+                    className={`relative rounded-xl border p-2.5 pt-5 flex flex-col items-center text-center ${
+                      esOscuro
+                        ? 'bg-slate-950/75 border-amber-500/35'
+                        : 'bg-amber-50/50 border-amber-200'
+                    }`}
+                  >
+                    <div
+                      aria-label={`Corona lugar ${idx + 1}`}
+                      className="absolute -top-3 bg-amber-400 text-slate-950 p-1.5 rounded-full shadow border border-amber-200"
+                    >
+                      <Crown className="w-3.5 h-3.5 fill-amber-200" />
+                    </div>
+
+                    {lider.fotoPerfil ? (
+                      <img
+                        src={lider.fotoPerfil}
+                        alt={lider.nombre}
+                        className="w-10 h-10 rounded-full object-cover border-2 border-amber-400 mb-1"
+                      />
+                    ) : (
+                      <div className="w-10 h-10 rounded-full bg-slate-800 text-amber-300 font-extrabold text-xs flex items-center justify-center border-2 border-amber-400 mb-1">
+                        {obtenerIniciales(lider.nombre)}
+                      </div>
+                    )}
+
+                    <span className="text-[10px] font-bold uppercase text-amber-500">
+                      #{idx + 1}
+                    </span>
+                    <p className="text-xs font-extrabold line-clamp-1 w-full">
+                      {lider.nombre}
+                    </p>
+                    <p
+                      className={`text-[11px] font-semibold ${
+                        esOscuro ? 'text-slate-400' : 'text-slate-600'
+                      }`}
+                    >
+                      {lider.puntosSemana} reportes
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
 
         <section className={`border rounded-2xl p-4 space-y-4 ${cardCls}`}>
           <div className="space-y-2">
