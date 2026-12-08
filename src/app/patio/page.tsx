@@ -15,7 +15,7 @@ import { DesbloqueoAudioModal } from '@/components/DesbloqueoAudioModal';
 import { PanelAvisos } from '@/components/PanelAvisos';
 import ProteccionModulo from '@/components/ProteccionModulo';
 import BarraSesionModulo from '@/components/BarraSesionModulo';
-import { getAuth } from 'firebase/auth';
+import { useAuth } from '@/context/AuthContext';
 import {
   collection,
   addDoc,
@@ -92,10 +92,12 @@ function normalizar(txt?: string | number | null): string {
 
 function obtenerEtiquetaCuenta(carga: CargaExtendida): string {
   const directo = (carga.asignadoPor || '').trim();
-  if (directo) return directo;
+  if (directo && directo !== 'Cuenta activa' && directo !== 'Cuenta no registrada') {
+    return directo;
+  }
   const email = (carga.asignadoPorEmail || '').trim();
   if (email) return email;
-  return 'Cuenta no registrada';
+  return 'Registro anterior';
 }
 
 function obtenerDetalleModeloUnidad(u: UnidadExtendida): string {
@@ -173,6 +175,8 @@ function cargaPerteneceAUnidad(
 }
 
 function PatioContenido() {
+  const { user, perfil } = useAuth();
+
   const [unidades, setUnidades] = useState<UnidadExtendida[]>([]);
   const [choferes, setChoferes] = useState<Chofer[]>([]);
   const [cargasHoy, setCargasHoy] = useState<CargaExtendida[]>([]);
@@ -512,11 +516,13 @@ function PatioContenido() {
       ? Array.from(new Set([...remisiones, remisionInput.trim().toUpperCase()]))
       : remisiones;
 
-    const usuarioActual = getAuth().currentUser;
     const cuentaAsignadora =
-      usuarioActual?.displayName?.trim() ||
-      usuarioActual?.email?.trim() ||
-      'Cuenta activa';
+      (perfil?.nombre || '').trim() ||
+      (perfil?.correo || '').trim() ||
+      (user?.email || '').trim() ||
+      'Usuario de Patio';
+    const correoAsignador =
+      (perfil?.correo || '').trim() || (user?.email || '').trim() || null;
 
     setLoading(true);
     omitirSiguienteTonoRef.current = true;
@@ -536,8 +542,8 @@ function PatioContenido() {
       horaRegreso: null,
       fechaOperacion: hoy,
       asignadoPor: cuentaAsignadora,
-      asignadoPorEmail: usuarioActual?.email || null,
-      asignadoPorUid: usuarioActual?.uid || null,
+      asignadoPorEmail: correoAsignador,
+      asignadoPorUid: user?.uid || null,
     });
 
     dispararNotificacionNiveles(tituloUnidad, chofer.nombre);
@@ -652,7 +658,7 @@ function PatioContenido() {
       if (c.estado === 'CANCELADA') continue;
       if (!c.fechaOperacion) continue;
       const cuenta = obtenerEtiquetaCuenta(c);
-      if (cuenta === 'Cuenta no registrada') continue;
+      if (cuenta === 'Registro anterior') continue;
 
       const actual = mapaCuentas.get(cuenta) || {
         cuenta,

@@ -56,6 +56,8 @@ type CargaExtendida = Carga & {
   unidadModelo?: string;
   unidadAnio?: string | number | null;
   choferId?: string;
+  asignadoPor?: string;
+  asignadoPorEmail?: string | null;
 };
 
 function obtenerFechaLocalIso(): string {
@@ -68,6 +70,16 @@ function normalizarTexto(txt?: string | null): string {
     .replace(/[\u0300-\u036f]/g, '')
     .trim()
     .toLowerCase();
+}
+
+function obtenerEtiquetaCuenta(carga: CargaExtendida): string {
+  const directo = (carga.asignadoPor || '').trim();
+  if (directo && directo !== 'Cuenta activa' && directo !== 'Cuenta no registrada') {
+    return directo;
+  }
+  const email = (carga.asignadoPorEmail || '').trim();
+  if (email) return email;
+  return 'Registro anterior';
 }
 
 function choferSinLicenciaRegistrada(ch?: ChoferMonitor | null): boolean {
@@ -394,8 +406,9 @@ function MonitorContenido() {
     const matchUnidad = tituloUn.includes(texto) || c.unidadNombre.toLowerCase().includes(texto);
     const matchChofer = c.choferNombre.toLowerCase().includes(texto);
     const matchDestino = c.destino.toLowerCase().includes(texto);
+    const matchCuenta = obtenerEtiquetaCuenta(c).toLowerCase().includes(texto);
     const matchRemision = c.remisiones.some((r) => r.toLowerCase().includes(texto));
-    return matchUnidad || matchChofer || matchDestino || matchRemision;
+    return matchUnidad || matchChofer || matchDestino || matchCuenta || matchRemision;
   });
 
   const cargando = cargasFiltradas.filter((c) => c.estado === 'CARGANDO');
@@ -637,6 +650,12 @@ function MonitorContenido() {
                             Chofer: <span className="font-semibold text-white">{c.choferNombre}</span> •
                             Destino: <span className="font-semibold text-amber-300">{c.destino}</span>
                           </div>
+                          <div className="text-xs text-slate-400 mt-0.5">
+                            Viaje asignado por:{' '}
+                            <span className="font-semibold text-slate-200">
+                              {obtenerEtiquetaCuenta(c)}
+                            </span>
+                          </div>
                         </div>
 
                         <div className="text-right text-xs text-slate-400 shrink-0">
@@ -754,8 +773,14 @@ function MonitorContenido() {
                               </span>
                             )}
                             <span>
-                              - Destino:{' '}
+                              • Destino:{' '}
                               <span className="font-semibold text-emerald-300">{c.destino}</span>
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-400 mt-0.5">
+                            Viaje asignado por:{' '}
+                            <span className="font-semibold text-slate-200">
+                              {obtenerEtiquetaCuenta(c)}
                             </span>
                           </div>
                         </div>
@@ -861,6 +886,12 @@ function MonitorContenido() {
                         </div>
                         <div>
                           Ruta: <span className="font-semibold text-sky-300">{c.destino}</span>
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          Viaje asignado por:{' '}
+                          <span className="font-semibold text-slate-200">
+                            {obtenerEtiquetaCuenta(c)}
+                          </span>
                         </div>
                         <div className="text-[11px] text-slate-400">
                           Cargó {formatearHoraLocal(c.horaInicio)} • Salió{' '}
